@@ -284,15 +284,17 @@ public final class MenuBarController: NSObject {
             dangerThreshold: appState.settings.dangerThreshold)
 
         for (i, item) in plan.items.enumerated() {
+            let kind = kindOf(item)
             if i > 0 {
+                // 分隔符：常规平台两个空格；AGY 用「竖线」把它与左边的常规项切开
                 attributed.append(NSAttributedString(
-                    string: "  ",
+                    string: kind.menuBarSeparator,
                     attributes: [.foregroundColor: labelColor]
                 ))
             }
-            // 字母 K/M/G/Z（安静模式下省略；labelColor，常规字重）
-            if !plan.quiet {
-                let letter = " " + kindLetter(item)
+            // 字母 K/M/G/Z（安静模式下省略；AGY 是竖线后的独立读数，也不要字母）
+            if !plan.quiet && kind.showsMenuBarLetter {
+                let letter = " " + kind.shortName
                 attributed.append(NSAttributedString(
                     string: letter,
                     attributes: [.foregroundColor: labelColor, .font: monoBoldFont]
@@ -302,14 +304,16 @@ public final class MenuBarController: NSObject {
             // [BUG-2026-06-18-01 根因 B] 用 MenuBarSegment.resolve 统一决策：
             // error 优先 → "!" 红色（与 Popup "离线" 红标对齐），不再只看 snapshot
             //   而显示陈旧的旧百分比，杜绝状态栏与 Popup 的成功/失败状态分裂。
+            // 【AGY】前面不加空格 —— 竖线右侧紧跟数字（用户指定的版式）
+            let lead = kind.showsMenuBarLetter ? " " : ""
             let numberText: String
             let numberColor: NSColor
             switch item {
             case .failed:
-                numberText = " !"
+                numberText = "\(lead)!"
                 numberColor = .systemRed
             case .value(let kind, let display, let raw, let isExhausted):
-                var text = " \(display)"
+                var text = "\(lead)\(display)"
                 if isExhausted, let resetAt = snapshots[kind]?.primaryWindow?.resetAt {
                     let remain = resetAt.timeIntervalSinceNow
                     if remain > 0 {
@@ -319,7 +323,7 @@ public final class MenuBarController: NSObject {
                 numberText = text
                 numberColor = Self.nsColor(for: raw, settings: appState.settings)
             case .placeholder:
-                numberText = " --"
+                numberText = "\(lead)--"
                 numberColor = NSColor.tertiaryLabelColor
             }
             attributed.append(NSAttributedString(
@@ -330,12 +334,12 @@ public final class MenuBarController: NSObject {
         button.attributedTitle = attributed
     }
 
-    /// 取平台字母（安静模式下不渲染）
-    private func kindLetter(_ item: MenuBarTitlePlan.Item) -> String {
+    /// 取 item 对应的平台
+    private func kindOf(_ item: MenuBarTitlePlan.Item) -> ProviderKind {
         switch item {
-        case .value(let kind, _, _, _): return kind.shortName
-        case .failed(let kind): return kind.shortName
-        case .placeholder(let kind): return kind.shortName
+        case .value(let kind, _, _, _): return kind
+        case .failed(let kind): return kind
+        case .placeholder(let kind): return kind
         }
     }
 

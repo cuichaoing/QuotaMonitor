@@ -28,6 +28,9 @@ public final class AppState: ObservableObject {
     /// 诊断轨迹 ring buffer（refresh 时追加，exportDiagnostics 时读取）
     public let diagHistory = DiagHistoryStore()
 
+    /// 对外快照的周期性写盘任务（每 60s 一次，与抓取链路解耦）
+    private var snapshotWriterTask: Task<Void, Never>?
+
     public init(settings: SettingsStore = .shared) {
         self.settings = settings
         let monitor = SystemActivityMonitor.shared
@@ -54,12 +57,33 @@ public final class AppState: ObservableObject {
             Task { _ = await notifications.requestPermission() }
             await refresh()
         }
+
+        startSnapshotWriter()
+    }
+
+    /// 周期写对外快照（60s）。
+    ///
+    /// 【为什么要独立于抓取】`refresh()` 要等所有平台（含 WKWebView 网页会话型）都返回才落 store；
+    /// 任何一个平台卡住（WebView 渲染慢 / 钥匙串授权弹窗待确认）都会让整轮 refresh 悬空，
+    /// 快照就永远写不出来。→ 周期任务独立跑，写的是 store 里**当前显示着的**那组值
+    /// （与状态栏完全一致），不阻塞也不依赖抓取。
+    private func startSnapshotWriter() {
+        snapshotWriterTask?.cancel()
+        snapshotWriterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60 * NSEC_PER_SEC)
+                guard !Task.isCancelled else { break }
+                self?.writeExternalSnapshot()
+            }
+        }
     }
 
     /// 优雅停机
     public func shutdown() {
         logger.info("AppState shutdown")
         scheduler.stop()
+        snapshotWriterTask?.cancel()
+        snapshotWriterTask = nil
     }
 
     // MARK: - Refresh
@@ -85,6 +109,9 @@ public final class AppState: ObservableObject {
         }
 
         store.update(snapshots: newSnapshots, errors: newErrors)
+
+        // 对外只读快照出口（CC-Remote 等外部消费者）：写内存里已有的读数，不碰凭据
+        writeExternalSnapshot()
 
         // Gemini 会话异常首报：提醒用户去设置重新登录（节流：1 小时最多一次）
         await notifyGeminiSessionIssueIfNeeded(newErrors: newErrors)
@@ -132,6 +159,23 @@ public final class AppState: ObservableObject {
         }
 
         logger.info("refresh done: \(newSnapshots.count) ok, \(newErrors.count) failed, alerts=\(events.count)")
+    }
+
+    // MARK: - External Snapshot
+
+    /// 写对外快照：`~/Library/Application Support/QuotaMonitor/quota_snapshot.json`
+    ///
+    /// 内容只有 `updatedAt` + `items.M` + `items.G` 三个字段，**不含**账号名 / Key / Token / Cookie。
+    /// 数据直接取自 `store.snapshots`（App 内存里已抓好的读数），**不碰 Keychain**。
+    /// 写盘失败不影响主流程（配额展示 / 告警照常），只记日志。
+    private func writeExternalSnapshot() {
+        let payload = QuotaSnapshotExporter.makePayload(from: store.snapshots)
+        do {
+            let url = try QuotaSnapshotExporter.write(payload)
+            logger.info("quota snapshot written: \(url.path, privacy: .public)")
+        } catch {
+            logger.error("quota snapshot write failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Gemini 会话异常（过期/未登录）首次进入错误态时发系统通知

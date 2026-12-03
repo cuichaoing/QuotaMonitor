@@ -85,9 +85,22 @@ public final class SettingsStore: ObservableObject {
         let storedProviders = defaults.stringArray(forKey: Keys.enabledProviders)?
             .compactMap(ProviderKind.init(rawValue:))
             ?? []
-        self.enabledProviders = storedProviders.isEmpty
-            ? Set(ProviderKind.allCases)
-            : Set(storedProviders)
+        if storedProviders.isEmpty {
+            self.enabledProviders = Set(ProviderKind.allCases)
+            // 全新安装：所有平台（含 AGY）本就全开 → 迁移标记直接打上，
+            // 否则用户日后手动关掉 AGY，下次启动又会被「补回来」
+            defaults.set(true, forKey: Keys.agyEnabledMigrated)
+        } else {
+            var enabled = Set(storedProviders)
+            // 迁移：v1.6.0 新增的 AGY 平台，老用户的 qm.enabledProviders 里没有它。
+            // 不补的话升级后状态栏不显示 AGY（用户明确要求「再加一项」）。
+            // 用一次性标记：只补这一次，之后用户自己关掉 AGY 不会再被强行打开。
+            if !defaults.bool(forKey: Keys.agyEnabledMigrated) {
+                enabled.insert(.agy)
+                defaults.set(true, forKey: Keys.agyEnabledMigrated)
+            }
+            self.enabledProviders = enabled
+        }
 
         self.warningThreshold = defaults.object(forKey: Keys.warningThreshold) as? Double ?? 75
         self.criticalThreshold = defaults.object(forKey: Keys.criticalThreshold) as? Double ?? 90
@@ -117,6 +130,12 @@ public final class SettingsStore: ObservableObject {
         }
         if kind == .baidu {
             return BaiduSessionManager.shared.sessionState == .loggedIn ? .configured : .notConfigured
+        }
+        if kind == .agy {
+            // AGY 无凭证（不需要 API Key / 账号 / 登录）→ 恒视为已配置。
+            // 「数据源是否就绪」由 AgyUsageReader 读文件判定，不走 keyState
+            // （keyState 也被 SettingsStoreTests 在隔离 defaults 下断言，不能依赖真实文件系统）。
+            return .configured
         }
         if kind == .volcengine {
             // 火山需要 AK+SK 两个凭证，JSON 存 Keychain
@@ -262,5 +281,7 @@ public final class SettingsStore: ObservableObject {
         static let barkServer = "qm.barkServer"
         static let barkDeviceKey = "qm.barkDeviceKey"
         static let launchAtLogin = "qm.launchAtLogin"
+        /// AGY 平台默认启用的迁移标记（只补一次，之后用户手动关掉不再复活）
+        static let agyEnabledMigrated = "qm.enabledProviders.agyMigrated"
     }
 }

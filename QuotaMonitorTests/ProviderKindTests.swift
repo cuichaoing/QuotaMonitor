@@ -10,17 +10,17 @@ import XCTest
 
 final class ProviderKindTests: XCTestCase {
     func testAllCases_count() {
-        XCTAssertEqual(ProviderKind.allCases.count, 6)
+        XCTAssertEqual(ProviderKind.allCases.count, 7)
     }
 
     func testSortOrder_unique() {
         let orders = ProviderKind.allCases.map { $0.sortOrder }
-        XCTAssertEqual(Set(orders).count, 6, "sortOrder 必须唯一")
+        XCTAssertEqual(Set(orders).count, 7, "sortOrder 必须唯一")
     }
 
     func testDisplayNames_unique() {
         let names = ProviderKind.allCases.map { $0.displayName }
-        XCTAssertEqual(Set(names).count, 6, "displayName 必须唯一")
+        XCTAssertEqual(Set(names).count, 7, "displayName 必须唯一")
     }
 
     func testUserAgent_OnlyKimiRequired() {
@@ -39,11 +39,14 @@ final class ProviderKindTests: XCTestCase {
     }
 
     func testBaseURLs_allValid() {
-        for kind in ProviderKind.allCases {
+        // AGY 是本地快照型（读 ~/.cache/agy-usage/state.json），不走网络 → 不参与 HTTPS 校验
+        for kind in ProviderKind.allCases where kind != .agy {
             XCTAssertNotNil(kind.defaultBaseURL.host, "\(kind) base URL 解析失败")
             XCTAssertTrue(kind.defaultBaseURL.scheme?.hasPrefix("https") == true,
                           "\(kind) 必须使用 HTTPS")
         }
+        XCTAssertEqual(ProviderKind.agy.defaultBaseURL.scheme, "file",
+                       "AGY 读本地快照，base URL 应是 file://")
     }
 
     func testKimiUserAgent_format() {

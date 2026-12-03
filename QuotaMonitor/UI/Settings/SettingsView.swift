@@ -77,6 +77,8 @@ public struct SettingsView: View {
                     BaiduLoginRow(settings: settings)
                 } else if kind == .volcengine {
                     VolcengineKeyRow(settings: settings)
+                } else if kind == .agy {
+                    AgyRow(settings: settings)
                 } else {
                     ProviderKeyRow(kind: kind, settings: settings)
                 }
@@ -368,6 +370,68 @@ private struct BaiduLoginRow: View {
                     settings.enabledProviders.insert(.baidu)
                 } else {
                     settings.enabledProviders.remove(.baidu)
+                }
+            }
+        )
+    }
+}
+
+// MARK: - AgyRow（Antigravity CLI：本地快照型，无需任何凭证）
+
+private struct AgyRow: View {
+    @ObservedObject var settings: SettingsStore
+
+    private var snapshotPath: String { AgyUsageReader.stateFileURL().path }
+    private var hasSnapshot: Bool { FileManager.default.fileExists(atPath: snapshotPath) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack {
+                Toggle(isOn: bindingEnabled) {
+                    Text("Antigravity CLI")
+                        .font(.body)
+                        .fontWeight(.medium)
+                }
+                .toggleStyle(.checkbox)
+
+                Spacer()
+
+                if hasSnapshot {
+                    Label("已就绪", systemImage: "checkmark.seal.fill")
+                        .foregroundColor(.green)
+                        .font(.caption)
+                } else {
+                    Label("无数据", systemImage: "circle.dashed")
+                        .foregroundColor(.secondary)
+                        .font(.caption)
+                }
+            }
+
+            Text("读 AGY 的本地快照（statusLine 钩子写入），无 API Key、无网络请求。在 AGY 里发一条消息即可刷新数据")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            Text(snapshotPath)
+                .font(.caption)
+                .foregroundColor(Color.secondary.opacity(0.7))
+                .lineLimit(1)
+                .truncationMode(.head)
+        }
+        .padding(Spacing.sm)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(NSColor.controlBackgroundColor))
+        )
+    }
+
+    private var bindingEnabled: Binding<Bool> {
+        Binding(
+            get: { settings.enabledProviders.contains(.agy) },
+            set: { newValue in
+                if newValue {
+                    settings.enabledProviders.insert(.agy)
+                } else {
+                    settings.enabledProviders.remove(.agy)
                 }
             }
         )

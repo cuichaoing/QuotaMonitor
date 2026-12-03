@@ -69,7 +69,7 @@ public struct ProviderCardView: View {
                     .foregroundColor(SemanticColors.secondary)
                     .lineLimit(2)
             } else {
-                Text(kind == .gemini ? "未登录网页版（设置 → 登录）" : "未配置 API Key")
+                Text(emptyStateText)
                     .font(Typography.caption)
                     .foregroundColor(SemanticColors.secondary)
             }
@@ -80,6 +80,16 @@ public struct ProviderCardView: View {
     }
 
     /// 标题百分比数字颜色：耗尽恒红；有日均标记时按「是否超参考线」二值着色，与进度条一致。
+    /// 无数据时的说明文案（不同形态的平台缺的东西不一样）
+    private var emptyStateText: String {
+        switch kind {
+        case .gemini: return "未登录网页版（设置 → 登录）"
+        case .baidu:  return "未登录（设置 → 登录）"
+        case .agy:    return "无数据（在 AGY 里发一条消息即可刷新）"
+        default:      return "未配置 API Key"
+        }
+    }
+
     private func titleColor(raw: Double, marker: Double?) -> Color {
         if raw >= 100 { return SemanticColors.error }   // 耗尽 → 红
         if let marker {

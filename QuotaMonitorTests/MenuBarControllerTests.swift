@@ -59,6 +59,31 @@ final class MenuBarControllerTests: XCTestCase {
         )
     }
 
+    // MARK: - 状态栏分段版式（v1.6.0 · AGY）
+
+    /// AGY 用竖线与左边的常规项分隔，其余平台仍是两个空格
+    func testMenuBarSeparator_agyUsesPipeOthersUseSpaces() {
+        XCTAssertEqual(ProviderKind.agy.menuBarSeparator, " | ")
+        for kind in ProviderKind.allCases where kind != .agy {
+            XCTAssertEqual(kind.menuBarSeparator, "  ", "\(kind) 应保持两个空格分隔")
+        }
+    }
+
+    /// AGY 是竖线后的独立读数 → 只出数字，不带平台字母
+    func testShowsMenuBarLetter_agyHasNoLetter() {
+        XCTAssertFalse(ProviderKind.agy.showsMenuBarLetter)
+        for kind in ProviderKind.allCases where kind != .agy {
+            XCTAssertTrue(kind.showsMenuBarLetter, "\(kind) 应显示字母")
+        }
+    }
+
+    /// AGY 排在最右（百度千帆之后）
+    func testSortOrder_agyIsLast() {
+        let sorted = ProviderKind.allCases.sorted { $0.sortOrder < $1.sortOrder }
+        XCTAssertEqual(sorted.last, .agy)
+        XCTAssertEqual(sorted[sorted.count - 2], .baidu)
+    }
+
     // MARK: - 标题渲染方案（v1.1.1）
 
     /// 全绿 → 安静模式：只显示数字，不带字母
@@ -71,10 +96,11 @@ final class MenuBarControllerTests: XCTestCase {
                 .glm: makeQuota(used: 5, kind: .glm),
                 .volcengine: makeQuota(used: 15, kind: .volcengine),
                 .baidu: makeQuota(used: 12, kind: .baidu),
+                .agy: makeQuota(used: 8, kind: .agy),
             ],
             errors: [:], warningThreshold: 75, dangerThreshold: 99)
         XCTAssertTrue(plan.quiet, "全部绿色时应进入安静模式")
-        XCTAssertEqual(plan.items.count, 6)
+        XCTAssertEqual(plan.items.count, 7)
     }
 
     /// 有平台越过警告阈值 → 字母回归

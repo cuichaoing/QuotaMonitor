@@ -241,6 +241,17 @@ public enum DiagnosticsExporter {
                 if let v = raw[key] { d[key] = v }
             }
             return d.isEmpty ? nil : d
+        case .agy:
+            // 本地快照型：raw 由 AgyUsageReader 组装（5h/周窗口 + 模型 + 数据新鲜度）
+            var d: [String: Any] = [:]
+            for key in ["updatedAt", "planTier", "modelName", "modelEffort", "contextUsedPercent",
+                        "bucketKey", "weeklyBucketKey",
+                        "fiveHourUsedPercent", "fiveHourResetTime",
+                        "weeklyUsedPercent", "weeklyResetTime",
+                        "stale", "windowExpired"] {
+                if let v = raw[key] { d[key] = v }
+            }
+            return d.isEmpty ? nil : d
         }
     }
 

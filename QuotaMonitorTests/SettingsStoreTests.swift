@@ -52,9 +52,12 @@ final class SettingsStoreTests: XCTestCase {
     // MARK: - API Key 操作
 
     func testKeyState_notConfigured_initially() {
-        for kind in ProviderKind.allCases {
+        // AGY 排除：它无凭证（本地快照型），keyState 恒为 configured
+        for kind in ProviderKind.allCases where kind != .agy {
             XCTAssertEqual(store.keyState(for: kind), .notConfigured)
         }
+        XCTAssertEqual(store.keyState(for: .agy), .configured,
+                       "AGY 不需要任何凭证")
     }
 
     func testSaveKey_changesStateToConfigured() throws {
@@ -129,6 +132,32 @@ final class SettingsStoreTests: XCTestCase {
         // 重新构造 store
         let newStore = SettingsStore(keychain: mockKeychain, defaults: defaults)
         XCTAssertEqual(newStore.enabledProviders, [.kimi, .glm])
+    }
+
+    /// 老用户升级：qm.enabledProviders 里没有 agy，也没有迁移标记 → 自动补上并打标记
+    func testEnabledProviders_agyAddedForExistingUsers() {
+        let suite = "qm.test.agy.legacy.\(UUID().uuidString)"
+        let legacy = UserDefaults(suiteName: suite)!
+        defer { legacy.removePersistentDomain(forName: suite) }
+        legacy.set(["kimi", "glm"], forKey: "qm.enabledProviders")
+
+        let s = SettingsStore(keychain: mockKeychain, defaults: legacy)
+        XCTAssertTrue(s.enabledProviders.contains(.agy), "老用户升级应自动补上 AGY")
+        XCTAssertTrue(legacy.bool(forKey: "qm.enabledProviders.agyMigrated"), "迁移标记应打上")
+    }
+
+    /// 迁移只补一次：标记打上后，用户自己关掉 AGY 不再被强行打开
+    func testEnabledProviders_agyMigrationOnlyOnce() {
+        let suite = "qm.test.agy.migration.\(UUID().uuidString)"
+        let defaults2 = UserDefaults(suiteName: suite)!
+        defer { defaults2.removePersistentDomain(forName: suite) }
+
+        let s1 = SettingsStore(keychain: mockKeychain, defaults: defaults2)
+        XCTAssertTrue(s1.enabledProviders.contains(.agy), "首次应默认启用 AGY")
+
+        s1.enabledProviders.remove(.agy)
+        let s2 = SettingsStore(keychain: mockKeychain, defaults: defaults2)
+        XCTAssertFalse(s2.enabledProviders.contains(.agy), "迁移标记打过后不再补")
     }
 
     func testThresholds_persistAcrossInstances() {

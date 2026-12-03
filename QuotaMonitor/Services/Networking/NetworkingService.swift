@@ -98,6 +98,26 @@ public actor NetworkingService {
                 self.lastSnapshot[kind] = smoothed
                 return .success(smoothed)
             }
+            // AGY（Antigravity CLI）：**本地快照型** —— 只读 ~/.cache/agy-usage/state.json，
+            // 不走 Keychain / HTTPClient，也不做任何网络请求。
+            // 【不做数据平滑】平滑是给 MiniMax 防「被动流失后回弹」用的；
+            // AGY 的 5h 窗口过期后归零是**明确语义**（旧窗口已重置），
+            // 被平滑判成「倒退」反而会把过期的旧值一直留着。
+            if kind == .agy {
+                switch AgyUsageReader.read() {
+                case .quota(let quota):
+                    self.lastSnapshot[kind] = quota
+                    return .success(quota)
+                case .unavailable:
+                    // 快照还没有（用户还没在 AGY 里跑过对话）→ 「无数据」占位，
+                    // **不是故障**：状态栏显示灰色 `--`，不报红（AGY 只是附加读数）。
+                    let empty = ProviderQuota(provider: .agy, capturedAt: Date(), primaryWindow: nil)
+                    self.lastSnapshot[kind] = empty
+                    return .success(empty)
+                case .invalid(let message):
+                    throw QuotaError.decodingFailed(.agy, underlying: message)
+                }
+            }
             // 火山方舟：控制面 OpenAPI + AK/SK V4 签名，不走数据面 Bearer Key
             // AK+SK 以 JSON 串存 Keychain（account="volcengine"），最小侵入现有 KeychainStore
             if kind == .volcengine {

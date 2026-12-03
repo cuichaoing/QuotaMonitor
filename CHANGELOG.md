@@ -4,6 +4,131 @@ QuotaMonitor 版本变更历史。
 
 ---
 
+## [1.6.0] - 2026-12-03
+
+**新增第 7 个平台：Google Antigravity CLI（AGY）** —— 本地快照型接入。
+状态栏最右侧以「竖线 + 数字」展示 AGY 的 5 小时窗口已用百分比（例：`... B 71 | 6`）。
+
+### 新增
+
+- **AGY statusLine 采集脚本**（`~/.gemini/antigravity-cli/agy_statusline_bridge.py`）
+  - AGY 原生支持 statusLine 钩子（`settings.json` 的 `statusLine.command`）；会话状态变化时
+    AGY 自动把配额 JSON 从 **stdin** 推给脚本
+  - 脚本原子落盘 `~/.cache/agy-usage/`：`raw-latest.json`（原始 payload，排障用）+
+    `state.json`（标准化指标，供本 App 读）
+  - 遵守 AGY 运行期硬约束：**退出码恒为 0**（连续失败 30 次本会话被熔断）、
+    5s 强杀（纯本地磁盘操作，**不发任何网络请求**）、异常静默吞掉不打堆栈
+  - 已在 `~/.gemini/antigravity-cli/settings.json` 写入 `statusLine` 配置
+    （**原有 gcp / model / trustedWorkspaces 全部保留**）
+- **`AgyUsageReader`**（`Services/LocalSnapshot/`）：读 `state.json` → 映射成统一配额模型
+  - 5h 窗口作主窗口（`displayName` = "5h"），周窗口作副窗口（"7d"）
+  - **窗口过期归零**：`now >= reset_time` → 已用按 0% 计（AGY 闲置期间旧窗口已重置）
+  - **陈旧标记**：`updated_at` 距今 > 30 分钟 → 诊断里标 `stale`
+- **`ProviderKind.agy`**：排在最右（`sortOrder` = 6，百度千帆之后）
+- **状态栏版式**：AGY 前用**竖线**分隔（其余平台两个空格），竖线右侧**只放数字、不带平台字母**
+- **设置面板**：新增 AGY 行（启用开关 + 快照路径 + 就绪状态；无凭证、不需要登录）
+- **Popup 卡片**：AGY 5h / 周窗口双进度条 + 重置倒计时；无数据时给的是
+  「无数据（在 AGY 里发一条消息即可刷新）」而不是「未配置 API Key」
+
+### 红线（实现中逐条落实）
+
+| 红线 | 落实方式 |
+|---|---|
+| 不发任何网络请求 | AGY 链路只读本地文件；`AgyUsageReader` 不 import HTTPClient |
+| 不碰 Keychain | AGY 无凭证，`keyState` 恒为 configured；读取路径完全不经过 KeychainStore |
+| 不影响既有平台 | AGY 在 `NetworkingService.fetchOne` 里单独分流；对外快照出口的载荷契约不变（仍只有 M / G） |
+| AGY 不做数据平滑 | 平滑是给 MiniMax 防「被动流失后回弹」的；AGY 的 5h 窗口过期归零是**明确语义**，被平滑判成「倒退」反而会把过期的旧值一直留着 |
+| 老用户升级即生效 | 新平台默认启用（一次性迁移标记）；用户手动关掉后不会再被强行打开 |
+| AGY 没数据 ≠ 故障 | 快照不存在 → 灰色占位 `--`，不报红（它只是附加读数）；快照存在但解析失败才报错 |
+
+### 实测踩到并固化的两个坑
+
+1. **真实 payload 里混着「未初始化占位桶」，键名还带 5h / weekly**
+   - 实测（AGY 1.5.18 / Google AI Pro）：`quota` 里除 `gemini-5h` / `gemini-weekly` 外，
+     还有一组 `3p-5h` / `3p-weekly`，特征是 `remaining_fraction=1`、
+     `reset_time="1970-01-01T00:00:00Z"`、`reset_in_seconds=0`
+   - 危险点：**占位桶的键名同样含 "5h" / "weekly"** → 只按关键词匹配会选中占位桶，永远显示 0%
+   - 固化：选桶顺序 = **有效性过滤**（`reset_in_seconds > 0` 且 `reset_time` 不是 epoch 0）
+     → `gemini-` 前缀优先 → 关键词匹配 → `reset_in_seconds` 周期推断兜底
+   - 另：真实 `remaining_fraction` 是 **0~1 小数**（不是 0~100），已用 = 1 − 剩余
+2. **`agy --print` 不触发 statusLine 钩子**
+   - 非交互 print 模式没有 TUI → 不会调用 statusLine 脚本，快照目录根本不会被创建
+   - 必须交互式 TUI 会话才会推送（`script -q /dev/null agy` 分配伪终端即可触发）
+   - AGY changelog 也印证：statusLine 是在「agent 流式输出期间定期刷新配额」时调用
+
+### 顺带记录（本次未修，留档）
+
+- **阈值设置存在旧 UserDefaults 域**：app 当前 bundle id 是 `app.quotamonitor`，
+  但用户调过的 `qm.warningThreshold=60` 等键存在旧的 `com.user.quotamonitor` 域 →
+  当前实际用的是默认 75 / 90 / 99（颜色分档按 75 走，不是用户以为的 60）。
+  同域错位还影响 `qm.baidu.sessionState` 等旧键。
+
+---
+
+## [1.5.0] - 2026-11-24
+
+**对外只读快照出口**（外部消费方：CC-Remote 安卓顶栏读 M / G 读数）。
+
+### 新增
+
+- **`QuotaSnapshotExporter`**（`Services/Snapshot/`）：把 App 内存里已有的读数写成极简 JSON
+  - 路径：`~/Library/Application Support/QuotaMonitor/quota_snapshot.json`
+  - 载荷：`{"updatedAt": <epoch ms>, "items": {"M": <0~100|null>, "G": <0~100|null>}}`
+  - `M` = MiniMax 5h 窗口已用百分比；`G` = Google Gemini 主限额已用百分比；未知写 `null`（键必须存在）
+- **写盘时机（两条腿）**：
+  1. 每次 `AppState.refresh()` 结束后写一次（数据最新）
+  2. **独立 60s 周期任务**写一次（`AppState.startSnapshotWriter`）
+- **为什么要独立周期任务**：`refresh()` 要等**所有**平台都返回才落 store。任何一个平台卡住
+  （WebView 渲染慢 / 钥匙串授权待确认 / 锁屏读不到钥匙串）都会让整轮 refresh 悬空，
+  快照就永远写不出来。→ 周期任务与抓取链路解耦，写的是 store 里**当前显示着的**那组值
+  （与状态栏完全一致），单个平台卡死不影响其余平台出数
+- **原子替换**：同目录临时文件 + `rename(2)` 覆盖 → 读取方不会读到半截 JSON
+
+### 红线（实现中逐条落实）
+
+| 红线 | 落实方式 |
+|---|---|
+| 载荷只含两个数值 + 时间戳 | `QuotaSnapshotPayload` 只有 `updatedAt` / `items.M` / `items.G` 三个字段，其余平台一律不进载荷 |
+| 不含账号名 / Key / Token / Cookie | 数据只取自 `store.snapshots`（内存里的 `ProviderQuota`），序列化字段由类型层面限定 |
+| 不触碰 Keychain 与凭据 | 导出器不 import `KeychainStore`，只读内存快照 |
+| 不改现有行为 / 接口 / 发布器链路 | 只在 `AppState.refresh()` 里加了一次写盘调用；`qg_publish_qm.py` 与 `~/.claude/quota_gate/` 链路零改动 |
+| 不新增第三方依赖 | 纯 Foundation + POSIX `rename` |
+
+### 顺带踩到并记录的一个既有陷阱：重新签名 → 钥匙串 ACL 失配 → 整轮抓取挂起
+
+- 本项目 App 是 **ad-hoc 签名**部署的，代码签名一变（每次重新 build + `codesign --force`）
+  → cdhash 变 → 旧钥匙串条目 ACL 里的「可信应用」不再匹配 → `SecItemCopyMatching`
+  弹 **SecurityAgent 授权框**并**阻塞**在那一行
+- 症状：`sample <pid>` 显示线程卡在 `KeychainStore.read` → `SecItemCopyMatching`；
+  `refresh()` 悬空 → **状态栏和快照都不更新**
+- 两种诱因：
+  1. 重新签名后钥匙串失信 → 需要用户在弹窗点「始终允许」（**弹窗在锁屏后面看不见**）
+  2. 会话处于**登录窗口（锁屏）**状态 → 登录钥匙串锁着 → 读钥匙串直接挂住
+- 处置：登录回桌面 + 授权弹窗点「始终允许」；之后 `refresh()` 自动恢复
+- 本次为此把快照写盘与抓取链路**解耦**（上面的 60s 周期任务），
+  避免「一个平台挂住 → 整个快照出口哑火」
+
+### 取整口径
+
+与状态栏完全一致（`ProviderQuota.displayPercent`，`.toNearestOrAwayFromZero`）——
+外部读到的数与用户在状态栏看到的数始终相同，不会出现「状态栏 57%、外部 56%」。
+
+### 备注：为什么 G 必须由本 App 导出
+
+Gemini 走 WKWebView 渲染 `gemini.google.com/usage` 后抓 `[data-testid=current-usage]` 的 DOM，
+**数据不在初始 HTML 里，进程外读不到，外部 HTTP 更拿不到**。
+已有的 `~/.claude/quota_gate/qm_state.json`（`scripts/qg_publish_qm.py` 发布）里
+`rows[provider=gemini]` 恒为 `ok:false / usedPercent:null / 外部不可达`——
+本次新增的快照出口正是补上这一段缺口（M 本来就走 qm_state 那条路）。
+
+### 测试
+
+- `QuotaSnapshotExporterTests` 14 个用例：字段结构、null 键存在性、取整、0~100 夹紧、
+  凭据字段不存在、原子替换无临时文件残留、覆盖写、目录自建、JSON 往返解码
+- 196/196 全过（`swift test`，~0.6s）
+
+---
+
 ## [1.4.0] - 2026-11-12
 
 **限额展示分类 + 状态颜色三色化 + 平均消耗参考线**。

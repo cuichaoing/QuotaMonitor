@@ -52,7 +52,8 @@ public struct ProviderCardView: View {
                             .foregroundColor(SemanticColors.secondary)
                         QuotaProgressBar(
                             percent: weekly.usedPercent,
-                            markerPercent: weekly.expectedPercentByElapsedPeriod(periodSeconds: 7 * 24 * 3600)
+                            markerPercent: weekly.expectedPercentByElapsedPeriod(
+                                periodSeconds: QuotaWindow.weeklyPeriodSeconds)
                         )
                         Text("\(Int(weekly.usedPercent.rounded()))%")
                             .font(Typography.caption.monospacedDigit())

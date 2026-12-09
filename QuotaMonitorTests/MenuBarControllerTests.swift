@@ -61,20 +61,58 @@ final class MenuBarControllerTests: XCTestCase {
 
     // MARK: - AGY 周用量括号（v1.7.0）
 
-    /// AGY 主数字右侧的括号 = **每周**窗口已用百分比（状态栏形态 `18 (41)`）
-    func testWeeklyParenthetical_formatsWeeklyPercent() {
-        let weekly = QuotaWindow(total: 100, used: 41, resetAt: Date(), displayName: "7d")
-        XCTAssertEqual(MenuBarTitlePlan.weeklyParenthetical(weekly: weekly), "(41)")
+    // MARK: - AGY 周用量「实际 / 此刻极限」（v1.8.0）
+
+    /// 固定基准时刻：now = 1_800_000_000
+    /// 窗口 resetAt = now + 3.5 天 → 周期起点 = now − 3.5 天 → 已过一半 → 极限 = 50%
+    private static let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+    private static func weekly(used: Double, resetAt: Date) -> QuotaWindow {
+        QuotaWindow(total: 100, used: used, resetAt: resetAt, displayName: "7d")
+    }
+
+    /// 括号 = 当前周用量 / 此刻极限（状态栏形态 `38 (50/46)`）
+    func testWeeklyParenthetical_formatsUsedOverLimit() {
+        let w = Self.weekly(used: 50, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        XCTAssertEqual(MenuBarTitlePlan.weeklyParenthetical(weekly: w, now: Self.baseNow), "(50/50)")
     }
 
     func testWeeklyParenthetical_roundsToInteger() {
-        let weekly = QuotaWindow(total: 100, used: 40.6, resetAt: Date(), displayName: "7d")
-        XCTAssertEqual(MenuBarTitlePlan.weeklyParenthetical(weekly: weekly), "(41)")
+        let w = Self.weekly(used: 40.6, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        XCTAssertEqual(MenuBarTitlePlan.weeklyParenthetical(weekly: w, now: Self.baseNow), "(41/50)")
     }
 
     /// 取不到周窗口 → 不显示括号（退化成纯数字）
     func testWeeklyParenthetical_nilWhenNoWeeklyWindow() {
-        XCTAssertNil(MenuBarTitlePlan.weeklyParenthetical(weekly: nil))
+        XCTAssertNil(MenuBarTitlePlan.weeklyParenthetical(weekly: nil, now: Self.baseNow))
+    }
+
+    /// 极限按「周期已过的比例」线性推进：走到周期末尾 → 100%
+    func testWeeklyLimitPercent_advancesWithElapsedTime() {
+        let w = Self.weekly(used: 10, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        let limit = MenuBarTitlePlan.weeklyLimitPercent(weekly: w, now: Self.baseNow)
+        XCTAssertEqual(limit ?? 0, 50, accuracy: 0.01)
+
+        // 再过 3.5 天 → 周期走完 → 极限 100%
+        let later = Self.baseNow.addingTimeInterval(3.5 * 86400)
+        let limit2 = MenuBarTitlePlan.weeklyLimitPercent(weekly: w, now: later)
+        XCTAssertEqual(limit2 ?? 0, 100, accuracy: 0.01)
+    }
+
+    /// 刚好等于极限 → 不算超
+    func testIsOverWeeklyLimit_equalIsNotOver() {
+        let w = Self.weekly(used: 50, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        XCTAssertFalse(MenuBarTitlePlan.isOverWeeklyLimit(weekly: w, now: Self.baseNow))
+    }
+
+    /// 实际 > 极限 → 超限（状态栏转橙）
+    func testIsOverWeeklyLimit_overIsOver() {
+        let w = Self.weekly(used: 60, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        XCTAssertTrue(MenuBarTitlePlan.isOverWeeklyLimit(weekly: w, now: Self.baseNow))
+    }
+
+    /// 取不到周窗口 → 不算超限
+    func testIsOverWeeklyLimit_nilWhenNoWeeklyWindow() {
+        XCTAssertFalse(MenuBarTitlePlan.isOverWeeklyLimit(weekly: nil, now: Self.baseNow))
     }
 
     // MARK: - 状态栏分段版式（v1.6.0 · AGY）

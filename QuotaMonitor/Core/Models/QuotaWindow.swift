@@ -9,6 +9,11 @@
 import Foundation
 
 public struct QuotaWindow: Sendable, Equatable {
+    /// 周窗口的标准周期（7 天）。
+    /// 状态栏的「此刻应该用到多少」参考线与 Popup 进度条上的参考线**共用这个常量**，
+    /// 避免两处算法各自演化后对不上。
+    public static let weeklyPeriodSeconds: TimeInterval = 7 * 24 * 3600
+
     public let total: Double
     public let used: Double
     public let resetAt: Date

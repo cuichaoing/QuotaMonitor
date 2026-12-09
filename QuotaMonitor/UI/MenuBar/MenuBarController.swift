@@ -9,6 +9,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import os
 
 /// 状态栏单个平台的显示决策（纯逻辑，无 AppKit / actor 依赖，可单测）。
 /// 修复 BUG-2026-06-18-01 根因 B：状态栏此前只读 snapshots、忽略 errors，
@@ -97,13 +98,30 @@ public struct MenuBarTitlePlan: Equatable {
         return "\(secs)s"
     }
 
-    /// AGY 主数字右侧的括号内容：**每周**窗口已用百分比（例：`(41)`）。
-    ///
-    /// 状态栏形态：`18 (41)` —— 5 小时已用 18%，每周已用 41%。
-    /// 取不到周窗口时返回 nil（不显示括号，退化成纯数字）。
-    public static func weeklyParenthetical(weekly: QuotaWindow?) -> String? {
+    // MARK: - AGY 周用量「实际 / 此刻极限」
+
+    /// 周窗口的「此刻应该用到多少」（线性匀速假设）。
+    /// 与 Popup 进度条上那条参考线**同一个算法**（7 天周期）→ 两边数值始终一致。
+    public static func weeklyLimitPercent(weekly: QuotaWindow?, now: Date = Date()) -> Double? {
         guard let weekly else { return nil }
-        return "(\(Int(weekly.usedPercent.rounded())))"
+        return weekly.expectedPercentByElapsedPeriod(
+            periodSeconds: QuotaWindow.weeklyPeriodSeconds, now: now)
+    }
+
+    /// 是否**超了**「此刻应该用到」的线。
+    /// 超了 → 状态栏转橙，提醒「按平均速度本来不该用这么多」。
+    public static func isOverWeeklyLimit(weekly: QuotaWindow?, now: Date = Date()) -> Bool {
+        guard let weekly, let limit = weeklyLimitPercent(weekly: weekly, now: now) else { return false }
+        return weekly.usedPercent > limit
+    }
+
+    /// AGY 主数字右侧的括号内容：**当前周用量 / 此刻的极限**，例：`(50/46)`。
+    ///
+    /// 状态栏形态：`38 (50/46)` —— 5 小时已用 38%，周已用 50%，此刻不该超过 46%。
+    /// 取不到周窗口时返回 nil（不显示括号，退化成纯数字）。
+    public static func weeklyParenthetical(weekly: QuotaWindow?, now: Date = Date()) -> String? {
+        guard let weekly, let limit = weeklyLimitPercent(weekly: weekly, now: now) else { return nil }
+        return "(\(Int(weekly.usedPercent.rounded()))/\(Int(limit.rounded())))"
     }
 }
 
@@ -114,6 +132,7 @@ public final class MenuBarController: NSObject {
     private let appState: AppState
     private var eventMonitor: Any?
     private var cancellables: Set<AnyCancellable> = []
+    private let logger = Logger(subsystem: "app.quotamonitor", category: "MenuBar")
 
     public init(appState: AppState) {
         self.appState = appState
@@ -322,25 +341,27 @@ public final class MenuBarController: NSObject {
                     attributes: [.foregroundColor: NSColor.systemRed, .font: monoFont]
                 ))
             case .value(let kind, let display, let raw, let isExhausted):
-                let numberColor = Self.nsColor(for: raw, settings: appState.settings)
+                // 【Antigravity】周用量对比：实际 vs 「此刻应该用到」的极限
+                //   状态栏形态 `38 (50/46)` —— 5 小时 38%，周已用 50%，此刻不该超过 46%
+                //   超了线 → 主数字和括号一起转橙，一眼看出「用超了」
+                //   （极限算法与 Popup 进度条上那条参考线完全一致）
+                let isAgy = kind == .agy
+                let weekly = isAgy ? snapshots[kind]?.weeklyWindow : nil
+                let overLimit = isAgy && MenuBarTitlePlan.isOverWeeklyLimit(weekly: weekly)
+
+                let numberColor: NSColor = overLimit
+                    ? .systemOrange
+                    : Self.nsColor(for: raw, settings: appState.settings)
                 attributed.append(NSAttributedString(
                     string: "\(lead)\(display)",
                     attributes: [.foregroundColor: numberColor, .font: monoFont]
                 ))
-                // 【AGY】主数字右侧跟一个括号，括号里是**每周**窗口已用百分比
-                //   例：`18 (41)` —— 5 小时已用 18%，每周已用 41%
-                //   括号用「周用量的语义色 + 降透明度」：保留色相（能看出周配额吃紧）
-                //   但弱于主指标，层次上一眼分得清主/次
-                if let parenthetical = MenuBarTitlePlan.weeklyParenthetical(
-                    weekly: snapshots[kind]?.weeklyWindow),
-                   kind == .agy {
+
+                if isAgy, let parenthetical = MenuBarTitlePlan.weeklyParenthetical(weekly: weekly) {
                     attributed.append(NSAttributedString(
                         string: " \(parenthetical)",
                         attributes: [
-                            .foregroundColor: Self.nsColor(
-                                for: snapshots[kind]?.weeklyWindow?.usedPercent ?? 0,
-                                settings: appState.settings
-                            ).withAlphaComponent(0.7),
+                            .foregroundColor: overLimit ? NSColor.systemOrange : NSColor.systemGreen,
                             .font: monoFont,
                         ]
                     ))
@@ -362,6 +383,9 @@ public final class MenuBarController: NSObject {
             }
         }
         button.attributedTitle = attributed
+        // 状态栏标题进日志：「屏幕上到底显示了啥」有据可查
+        // （排查显示问题时不必再靠截图 —— 截图还要屏幕录制权限）
+        logger.info("title: \(attributed.string, privacy: .public)")
     }
 
     /// 取 item 对应的平台

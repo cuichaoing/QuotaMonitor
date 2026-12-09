@@ -4,6 +4,33 @@ QuotaMonitor 版本变更历史。
 
 ---
 
+## [1.7.1] - 2026-12-09
+
+**修阈值「改了不生效」的根因**：设置存在旧的 UserDefaults 域，app 读不到，一直走默认值。
+
+### 修复
+
+- **旧 bundle id 域的一次性迁移**
+  - app 的 bundle id 从 `com.user.quotamonitor` 改成 `app.quotamonitor` →
+    `UserDefaults.standard` 跟着换域 → 用户调过的 `qm.warningThreshold` 等键再也读不到
+  - 症状隐蔽：设置面板能改能存，但**状态栏颜色分档完全对不上**（实际走默认 75/90/99）
+  - 修法：`SettingsStore.migrateLegacySettings` —— 新域没有 + 旧域有 → 取旧值写进新域，
+    并清掉旧域；**新域已有值一律不覆盖**（用户在当前域改过就不能被旧值盖掉）
+- **init 统一回写配置**
+  - `@Published` 属性在 init 期间赋值**不触发 didSet** → 读到的配置从来不会落盘
+    （实测 `qm.enabledProviders`、阈值等键在 plist 里根本不存在，全靠每次启动重算默认值）
+  - 改为 init 末尾把「当前生效的值」统一写回一次 → 配置显式可见、可核对
+
+### 踩到的坑
+
+- **`UserDefaults.standard` 的写入是异步落盘的**（cfprefsd 批量刷盘）：
+  迁移后 plist 里**看不到**搬过去的键 → 进程一退就丢。必须显式 `defaults.synchronize()`
+- **单测不能碰真实域**：迁移逻辑支持注入旧域名，`SettingsStore.init` 加
+  `migrateLegacySettings: Bool = true` 开关，测试传 `false` —— 否则跑一次测试
+  就把用户真实配置搬走
+
+---
+
 ## [1.7.0] - 2026-12-09
 
 **下线百度千帆平台**（不再续费）+ **AGY 状态栏加周用量括号**。

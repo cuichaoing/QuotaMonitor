@@ -4,6 +4,45 @@ QuotaMonitor 版本变更历史。
 
 ---
 
+## [1.7.0] - 2026-12-09
+
+**下线百度千帆平台**（不再续费）+ **AGY 状态栏加周用量括号**。
+
+### 移除
+
+- **百度千帆（Token Plan）整体下线**
+  - 删除 `ProviderKind.baidu`、`BaiduSessionManager` / `BaiduUsageParser` 及其单测
+  - 状态栏的 `B` 项与 Popup 面板里的百度千帆卡片一并消失
+  - 连带清理：`SettingsStore` 的 keyState 分支、`SettingsView` 的登录行、
+    `NetworkingService` 的会话分流、`DiagnosticsExporter` 的诊断字段、
+    `ProviderCardView` 的「日均参考线」标记（千帆包月总量制专用）
+  - 老用户存档里的 `qm.enabledProviders` 死项会在启动时自动写回清理，
+    `qm.baidu.sessionState` 键一并清掉
+  - 用户侧遗留文件 `~/Library/Application Support/QuotaMonitor/baidu_cookies.json`
+    **保留未删**（平台下线不影响已存的 cookie；需要清理可手动删）
+
+### 新增
+
+- **AGY 状态栏双读数**：`18 (41)`
+  - 竖线右侧 = **5 小时**窗口已用百分比；紧随其后的括号 = **每周**窗口已用百分比
+  - 括号用「周用量的语义色 + 降透明度」：保留色相（能看出周配额吃紧）但弱于主指标
+  - 取不到周窗口时不显示括号，退化成纯数字
+  - 括号文案抽成纯函数 `MenuBarTitlePlan.weeklyParenthetical(weekly:)`，可单测
+
+### 修复
+
+- **测试用例硬编码日期导致假失败**
+  - `AgyUsageReaderTests` 里 `reset_time` 写死 `2026-12-03`，到了 12-09 之后
+    窗口「已过期」→ 代码正确归零 → 断言全挂（4 个用例）
+  - 改为**动态生成**「距今 N 秒后」的时间戳，测试不再随日历推移失效
+
+### 顺带记录
+
+- **改动 AGY 项时注意**：AGY 插入在 `SettingsView` 的 `VolcengineKeyRow` 之前；
+  删除 `BaiduLoginRow` 时按 MARK 区间整段切，会把 `AgyRow` 一起带走（本次已补回）
+
+---
+
 ## [1.6.0] - 2026-12-03
 
 **新增第 7 个平台：Google Antigravity CLI（AGY）** —— 本地快照型接入。

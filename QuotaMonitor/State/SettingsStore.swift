@@ -82,9 +82,8 @@ public final class SettingsStore: ObservableObject {
         self.defaults = defaults
 
         // 首次启动：默认启用所有平台
-        let storedProviders = defaults.stringArray(forKey: Keys.enabledProviders)?
-            .compactMap(ProviderKind.init(rawValue:))
-            ?? []
+        let rawStored = defaults.stringArray(forKey: Keys.enabledProviders) ?? []
+        let storedProviders = rawStored.compactMap(ProviderKind.init(rawValue:))
         if storedProviders.isEmpty {
             self.enabledProviders = Set(ProviderKind.allCases)
             // 全新安装：所有平台（含 AGY）本就全开 → 迁移标记直接打上，
@@ -101,6 +100,13 @@ public final class SettingsStore: ObservableObject {
             }
             self.enabledProviders = enabled
         }
+        // v1.7.0：百度千帆平台已下线 → 把存档里已失效的平台项写回清理掉
+        // （compactMap 已丢弃未知 rawValue，这里只是让磁盘上的列表不再留死项）
+        if rawStored.count != storedProviders.count {
+            defaults.set(storedProviders.map(\.rawValue), forKey: Keys.enabledProviders)
+        }
+        // 同理清掉百度千帆遗留的会话状态键
+        defaults.removeObject(forKey: "qm.baidu.sessionState")
 
         self.warningThreshold = defaults.object(forKey: Keys.warningThreshold) as? Double ?? 75
         self.criticalThreshold = defaults.object(forKey: Keys.criticalThreshold) as? Double ?? 90
@@ -127,9 +133,6 @@ public final class SettingsStore: ObservableObject {
     public func keyState(for kind: ProviderKind) -> KeyState {
         if kind == .gemini {
             return GeminiSessionManager.shared.sessionState == .loggedIn ? .configured : .notConfigured
-        }
-        if kind == .baidu {
-            return BaiduSessionManager.shared.sessionState == .loggedIn ? .configured : .notConfigured
         }
         if kind == .agy {
             // AGY 无凭证（不需要 API Key / 账号 / 登录）→ 恒视为已配置。

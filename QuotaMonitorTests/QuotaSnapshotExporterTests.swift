@@ -54,7 +54,6 @@ final class QuotaSnapshotExporterTests: XCTestCase {
             .kimi: quota(.kimi, 40),
             .glm: quota(.glm, 30),
             .volcengine: quota(.volcengine, 20),
-            .baidu: quota(.baidu, 10)
         ])
         XCTAssertNil(payload.items.m)
         XCTAssertNil(payload.items.g)

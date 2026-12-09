@@ -96,6 +96,15 @@ public struct MenuBarTitlePlan: Equatable {
         if minutes > 0 { return "\(minutes)m" }
         return "\(secs)s"
     }
+
+    /// AGY 主数字右侧的括号内容：**每周**窗口已用百分比（例：`(41)`）。
+    ///
+    /// 状态栏形态：`18 (41)` —— 5 小时已用 18%，每周已用 41%。
+    /// 取不到周窗口时返回 nil（不显示括号，退化成纯数字）。
+    public static func weeklyParenthetical(weekly: QuotaWindow?) -> String? {
+        guard let weekly else { return nil }
+        return "(\(Int(weekly.usedPercent.rounded())))"
+    }
 }
 
 @MainActor
@@ -306,30 +315,51 @@ public final class MenuBarController: NSObject {
             //   而显示陈旧的旧百分比，杜绝状态栏与 Popup 的成功/失败状态分裂。
             // 【AGY】前面不加空格 —— 竖线右侧紧跟数字（用户指定的版式）
             let lead = kind.showsMenuBarLetter ? " " : ""
-            let numberText: String
-            let numberColor: NSColor
             switch item {
             case .failed:
-                numberText = "\(lead)!"
-                numberColor = .systemRed
+                attributed.append(NSAttributedString(
+                    string: "\(lead)!",
+                    attributes: [.foregroundColor: NSColor.systemRed, .font: monoFont]
+                ))
             case .value(let kind, let display, let raw, let isExhausted):
-                var text = "\(lead)\(display)"
-                if isExhausted, let resetAt = snapshots[kind]?.primaryWindow?.resetAt {
+                let numberColor = Self.nsColor(for: raw, settings: appState.settings)
+                attributed.append(NSAttributedString(
+                    string: "\(lead)\(display)",
+                    attributes: [.foregroundColor: numberColor, .font: monoFont]
+                ))
+                // 【AGY】主数字右侧跟一个括号，括号里是**每周**窗口已用百分比
+                //   例：`18 (41)` —— 5 小时已用 18%，每周已用 41%
+                //   括号用「周用量的语义色 + 降透明度」：保留色相（能看出周配额吃紧）
+                //   但弱于主指标，层次上一眼分得清主/次
+                if let parenthetical = MenuBarTitlePlan.weeklyParenthetical(
+                    weekly: snapshots[kind]?.weeklyWindow),
+                   kind == .agy {
+                    attributed.append(NSAttributedString(
+                        string: " \(parenthetical)",
+                        attributes: [
+                            .foregroundColor: Self.nsColor(
+                                for: snapshots[kind]?.weeklyWindow?.usedPercent ?? 0,
+                                settings: appState.settings
+                            ).withAlphaComponent(0.7),
+                            .font: monoFont,
+                        ]
+                    ))
+                } else if isExhausted, let resetAt = snapshots[kind]?.primaryWindow?.resetAt {
+                    // 其他平台打满 → 附重置倒计时
                     let remain = resetAt.timeIntervalSinceNow
                     if remain > 0 {
-                        text += " (\(MenuBarTitlePlan.compactDuration(remain)))"
+                        attributed.append(NSAttributedString(
+                            string: " (\(MenuBarTitlePlan.compactDuration(remain)))",
+                            attributes: [.foregroundColor: numberColor, .font: monoFont]
+                        ))
                     }
                 }
-                numberText = text
-                numberColor = Self.nsColor(for: raw, settings: appState.settings)
             case .placeholder:
-                numberText = "\(lead)--"
-                numberColor = NSColor.tertiaryLabelColor
+                attributed.append(NSAttributedString(
+                    string: "\(lead)--",
+                    attributes: [.foregroundColor: NSColor.tertiaryLabelColor, .font: monoFont]
+                ))
             }
-            attributed.append(NSAttributedString(
-                string: numberText,
-                attributes: [.foregroundColor: numberColor, .font: monoFont]
-            ))
         }
         button.attributedTitle = attributed
     }

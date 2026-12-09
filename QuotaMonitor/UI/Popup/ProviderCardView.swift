@@ -20,11 +20,7 @@ public struct ProviderCardView: View {
     }
 
     public var body: some View {
-        let baiduMarker = kind == .baidu
-            ? quota?.primaryWindow.map { BaiduUsageParser.expectedPercent(resetAt: $0.resetAt, now: Date()) }
-            : nil
-
-        return VStack(alignment: .leading, spacing: Spacing.sm) {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             // 标题行
             HStack {
                 Text(kind.displayName)
@@ -35,7 +31,7 @@ public struct ProviderCardView: View {
                 } else if let display = quota?.displayPercent, let raw = quota?.primaryUsedPercent {
                     Text("\(display)%")
                         .font(Typography.heading)
-                        .foregroundColor(titleColor(raw: raw, marker: baiduMarker))
+                        .foregroundColor(titleColor(raw: raw))
                 } else {
                     Text("--")
                         .font(Typography.heading)
@@ -45,7 +41,7 @@ public struct ProviderCardView: View {
 
             // 进度条
             if let window = quota?.primaryWindow {
-                QuotaProgressBar(percent: window.usedPercent, markerPercent: baiduMarker)
+                QuotaProgressBar(percent: window.usedPercent)
                 CountdownLabel(resetAt: window.resetAt)
 
                 // 副窗口：7 天限额进度条（带「日均应达」参考线，参考千帆算法）
@@ -79,22 +75,18 @@ public struct ProviderCardView: View {
         .cornerRadius(8)
     }
 
-    /// 标题百分比数字颜色：耗尽恒红；有日均标记时按「是否超参考线」二值着色，与进度条一致。
     /// 无数据时的说明文案（不同形态的平台缺的东西不一样）
     private var emptyStateText: String {
         switch kind {
         case .gemini: return "未登录网页版（设置 → 登录）"
-        case .baidu:  return "未登录（设置 → 登录）"
         case .agy:    return "无数据（在 AGY 里发一条消息即可刷新）"
         default:      return "未配置 API Key"
         }
     }
 
-    private func titleColor(raw: Double, marker: Double?) -> Color {
+    /// 标题百分比数字颜色：耗尽恒红，其余按阈值分级
+    private func titleColor(raw: Double) -> Color {
         if raw >= 100 { return SemanticColors.error }   // 耗尽 → 红
-        if let marker {
-            return raw > marker ? SemanticColors.critical : SemanticColors.normal
-        }
         return SemanticColors.color(for: raw)
     }
 

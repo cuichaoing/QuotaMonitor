@@ -13,17 +13,28 @@ final class AgyUsageReaderTests: XCTestCase {
 
     // MARK: - 辅助
 
+    /// 「距今 N 秒后」的 ISO8601 UTC 时间戳。
+    /// 【为什么动态生成】reset_time 一旦写成硬编码日期，测试就会随日历推移
+    /// 变成「窗口已过期」→ 归零 → 断言全挂（2026-12-09 实测踩到）。
+    private static func isoAfter(_ seconds: TimeInterval) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f.string(from: Date().addingTimeInterval(seconds))
+    }
+
     private func stateJSON(
-        five: String? = """
-        {"bucket_key":"gemini-5h","used_percent":15,"remaining_percent":85,
-         "remaining_fraction":0.85,"reset_time":"2026-12-03T18:00:00Z"}
-        """,
-        weekly: String? = """
-        {"bucket_key":"gemini-weekly","used_percent":40,"remaining_percent":60,
-         "remaining_fraction":0.60,"reset_time":"2026-12-07T00:00:00Z"}
-        """,
-        updatedEpoch: Double = 1_796_300_000
+        five: String? = nil,
+        weekly: String? = nil,
+        updatedEpoch: Double = Date().timeIntervalSince1970
     ) -> Data {
+        let fiveBlock = five ?? """
+        {"bucket_key":"gemini-5h","used_percent":15,"remaining_percent":85,
+         "remaining_fraction":0.85,"reset_time":"\(Self.isoAfter(5 * 3600))"}
+        """
+        let weeklyBlock = weekly ?? """
+        {"bucket_key":"gemini-weekly","used_percent":40,"remaining_percent":60,
+         "remaining_fraction":0.60,"reset_time":"\(Self.isoAfter(7 * 24 * 3600))"}
+        """
         var parts: [String] = []
         parts.append("\"schema_version\":1")
         parts.append("\"updated_at_epoch\":\(updatedEpoch)")
@@ -31,15 +42,15 @@ final class AgyUsageReaderTests: XCTestCase {
         parts.append("\"model_name\":\"Gemini 4 Neon\"")
         parts.append("\"model_effort\":\"medium\"")
         parts.append("\"context_used_percent\":11.8")
-        parts.append("\"five_hour\":\(five ?? "null")")
-        parts.append("\"weekly\":\(weekly ?? "null")")
+        parts.append("\"five_hour\":\(fiveBlock)")
+        parts.append("\"weekly\":\(weeklyBlock)")
         return ("{" + parts.joined(separator: ",") + "}").data(using: .utf8)!
     }
 
     // MARK: - 主路径
 
     func testParse_mapsFiveHourAndWeekly() throws {
-        let now = Date(timeIntervalSince1970: 1_796_301_000)   // 2026-12-03T15:10:00Z 附近
+        let now = Date()
         let quota = try XCTUnwrap(AgyUsageReader.parse(stateJSON: stateJSON(), now: now))
 
         XCTAssertEqual(quota.provider, .agy)
@@ -53,15 +64,15 @@ final class AgyUsageReaderTests: XCTestCase {
         XCTAssertEqual(weekly.displayName, "7d")
         XCTAssertEqual(weekly.usedPercent, 40, accuracy: 0.01)
 
-        XCTAssertEqual(primary.resetAt, Date(timeIntervalSince1970: 1_796_320_800),
-                       "reset_time 应按 UTC 解析")
+        XCTAssertEqual(primary.resetAt.timeIntervalSince(now), 5 * 3600, accuracy: 60,
+                       "reset_time 应按 UTC 解析（默认 = now + 5h）")
     }
 
     /// 关键方向：AGY 给剩余 0.85 → 已用必须是 15%，不是 85%
     func testParse_remainingFractionOnly_computesUsed() throws {
         let json = """
         {"five_hour":{"bucket_key":"gemini-5h","remaining_fraction":0.85,
-         "reset_time":"2026-12-03T18:00:00Z"}}
+         "reset_time":"\(Self.isoAfter(5 * 3600))"}}
         """.data(using: .utf8)!
         let quota = try XCTUnwrap(AgyUsageReader.parse(stateJSON: json, now: Date()))
         let primary = try XCTUnwrap(quota.primaryWindow)
@@ -72,7 +83,7 @@ final class AgyUsageReaderTests: XCTestCase {
     func testParse_remainingPercentOnly_computesUsed() throws {
         let json = """
         {"five_hour":{"bucket_key":"gemini-5h","remaining_percent":60,
-         "reset_time":"2026-12-03T18:00:00Z"}}
+         "reset_time":"\(Self.isoAfter(5 * 3600))"}}
         """.data(using: .utf8)!
         let quota = try XCTUnwrap(AgyUsageReader.parse(stateJSON: json, now: Date()))
         let primary = try XCTUnwrap(quota.primaryWindow)
@@ -83,8 +94,14 @@ final class AgyUsageReaderTests: XCTestCase {
 
     /// AGY 闲置期间旧 5h 窗口已重置 → 归零（而不是一直留着旧百分比）
     func testParse_expiredWindow_resetsToZero() throws {
-        let now = Date(timeIntervalSince1970: 1_796_400_000)   // 晚于 reset_time
-        let quota = try XCTUnwrap(AgyUsageReader.parse(stateJSON: stateJSON(), now: now))
+        let now = Date()
+        // reset_time 在 1 小时前 → 窗口已重置
+        let expiredFive = """
+        {"bucket_key":"gemini-5h","used_percent":15,"remaining_fraction":0.85,
+         "reset_time":"\(Self.isoAfter(-3600))"}
+        """
+        let quota = try XCTUnwrap(AgyUsageReader.parse(
+            stateJSON: stateJSON(five: expiredFive), now: now))
         let primary = try XCTUnwrap(quota.primaryWindow)
         XCTAssertEqual(primary.usedPercent, 0, accuracy: 0.01,
                        "5h 窗口已过期 → 归零")
@@ -92,7 +109,7 @@ final class AgyUsageReaderTests: XCTestCase {
     }
 
     func testParse_notExpired_keepsValue() throws {
-        let now = Date(timeIntervalSince1970: 1_796_301_000)
+        let now = Date()
         let quota = try XCTUnwrap(AgyUsageReader.parse(stateJSON: stateJSON(), now: now))
         XCTAssertEqual(quota.raw?["windowExpired"] as? Bool, false)
     }
@@ -100,7 +117,7 @@ final class AgyUsageReaderTests: XCTestCase {
     // MARK: - 陈旧标记
 
     func testParse_stale_whenUpdatedLongAgo() throws {
-        let now = Date(timeIntervalSince1970: 1_796_301_000)
+        let now = Date()
         // updated_at 距今 2 小时 > 30 分钟阈值
         let quota = try XCTUnwrap(AgyUsageReader.parse(
             stateJSON: stateJSON(updatedEpoch: now.timeIntervalSince1970 - 7200), now: now))
@@ -108,7 +125,7 @@ final class AgyUsageReaderTests: XCTestCase {
     }
 
     func testParse_notStale_whenFresh() throws {
-        let now = Date(timeIntervalSince1970: 1_796_301_000)
+        let now = Date()
         let quota = try XCTUnwrap(AgyUsageReader.parse(
             stateJSON: stateJSON(updatedEpoch: now.timeIntervalSince1970 - 60), now: now))
         XCTAssertEqual(quota.raw?["stale"] as? Bool, false)

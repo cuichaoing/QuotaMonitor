@@ -234,13 +234,6 @@ public enum DiagnosticsExporter {
                 }
             }
             return d.isEmpty ? nil : d
-        case .baidu:
-            // 网页会话型：raw 由 BaiduSessionManager 组装（剩余/总量/重置时间）
-            var d: [String: Any] = [:]
-            for key in ["remaining", "total", "remainPercent", "resetAtText", "snippet"] {
-                if let v = raw[key] { d[key] = v }
-            }
-            return d.isEmpty ? nil : d
         case .agy:
             // 本地快照型：raw 由 AgyUsageReader 组装（5h/周窗口 + 模型 + 数据新鲜度）
             var d: [String: Any] = [:]

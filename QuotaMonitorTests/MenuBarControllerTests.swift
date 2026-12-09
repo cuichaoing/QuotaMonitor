@@ -59,6 +59,24 @@ final class MenuBarControllerTests: XCTestCase {
         )
     }
 
+    // MARK: - AGY 周用量括号（v1.7.0）
+
+    /// AGY 主数字右侧的括号 = **每周**窗口已用百分比（状态栏形态 `18 (41)`）
+    func testWeeklyParenthetical_formatsWeeklyPercent() {
+        let weekly = QuotaWindow(total: 100, used: 41, resetAt: Date(), displayName: "7d")
+        XCTAssertEqual(MenuBarTitlePlan.weeklyParenthetical(weekly: weekly), "(41)")
+    }
+
+    func testWeeklyParenthetical_roundsToInteger() {
+        let weekly = QuotaWindow(total: 100, used: 40.6, resetAt: Date(), displayName: "7d")
+        XCTAssertEqual(MenuBarTitlePlan.weeklyParenthetical(weekly: weekly), "(41)")
+    }
+
+    /// 取不到周窗口 → 不显示括号（退化成纯数字）
+    func testWeeklyParenthetical_nilWhenNoWeeklyWindow() {
+        XCTAssertNil(MenuBarTitlePlan.weeklyParenthetical(weekly: nil))
+    }
+
     // MARK: - 状态栏分段版式（v1.6.0 · AGY）
 
     /// AGY 用竖线与左边的常规项分隔，其余平台仍是两个空格
@@ -81,7 +99,7 @@ final class MenuBarControllerTests: XCTestCase {
     func testSortOrder_agyIsLast() {
         let sorted = ProviderKind.allCases.sorted { $0.sortOrder < $1.sortOrder }
         XCTAssertEqual(sorted.last, .agy)
-        XCTAssertEqual(sorted[sorted.count - 2], .baidu)
+        XCTAssertEqual(sorted[sorted.count - 2], .volcengine)
     }
 
     // MARK: - 标题渲染方案（v1.1.1）
@@ -95,12 +113,11 @@ final class MenuBarControllerTests: XCTestCase {
                 .gemini: makeQuota(used: 10, kind: .gemini),
                 .glm: makeQuota(used: 5, kind: .glm),
                 .volcengine: makeQuota(used: 15, kind: .volcengine),
-                .baidu: makeQuota(used: 12, kind: .baidu),
                 .agy: makeQuota(used: 8, kind: .agy),
             ],
             errors: [:], warningThreshold: 75, dangerThreshold: 99)
         XCTAssertTrue(plan.quiet, "全部绿色时应进入安静模式")
-        XCTAssertEqual(plan.items.count, 7)
+        XCTAssertEqual(plan.items.count, 6)
     }
 
     /// 有平台越过警告阈值 → 字母回归

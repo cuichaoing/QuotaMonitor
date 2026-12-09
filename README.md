@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: macOS 13+](https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey.svg)](#系统要求)
 [![Swift: 5.9+](https://img.shields.io/badge/Swift-5.9%2B-orange.svg)](https://swift.org)
-[![Tests: 208/208](https://img.shields.io/badge/tests-208%2F208%20passing-brightgreen.svg)](#单元测试)
+[![Tests: 216/216](https://img.shields.io/badge/tests-216%2F216%20passing-brightgreen.svg)](#单元测试)
 
 macOS 状态栏原生应用，实时监控 Kimi Code / MiniMax / 智谱 GLM / **Google Gemini** / **火山方舟 Volcengine** / **Google Antigravity CLI** 六大平台的配额百分比、剩余量与重置倒计时。
 
@@ -14,14 +14,16 @@ Kimi / MiniMax / GLM 走 API Key；火山方舟走 AK/SK 签名；Gemini 走网�
 ## 截图
 
 > 应用启动后驻留在状态栏，点击图标展开下拉面板。
-> 状态栏显示格式：`K 35 M 60 G 12 Z 31 V 33 | 18 (41)`（K=Kimi，M=MiniMax，G=Google Gemini，Z=智谱 GLM，V=火山方舟 Volcengine，后面跟已用百分比；
-> 最右的 AGY（Antigravity CLI）用**竖线**与常规项分隔，竖线右侧是「5 小时窗口已用百分比 (每周窗口已用百分比)」
+> 状态栏显示格式：`K 35 M 60 G 12 Z 31 V 33 | 38 (46/47)`（K=Kimi，M=MiniMax，G=Google Gemini，Z=智谱 GLM，V=火山方舟 Volcengine，后面跟已用百分比；
+> 最右的 AGY（Antigravity CLI）用**竖线**与常规项分隔，竖线右侧是「5 小时已用% (周已用% / 此刻不该超过的极限%)」。
+> 括号里的极限按「7 天周期匀速消耗」实时推算，与 Popup 面板进度条上那条参考线同源；
+> **周用量超了这条线 → 整个 AGY 项转橙**（例 `38 (50/46)`），一眼看出用超了
 > **全绿时自动进入安静模式**：只显示绿色数字（`35 60 12 31`），不带平台字母；
 > 任何一个平台进入红色档（打满 100%）时，字母回归，并在该数字后附括号倒计时（`K 100 (1h56m)`）
 > 数字颜色按最高已用百分比切换：< 阈值 绿 / 阈值~严重 黄 / 严重~危险 橙 / ≥ 危险 红
 > （阈值可在"设置 → 颜色阈值"调节，**支持 slider 拖动 + 数字框直接输入**）
 
-**状态栏**：实时显示六平台已用百分比；全绿时只留数字（安静模式），非全绿时带平台字母，红色档附重置倒计时；AGY 一项以竖线分隔，显示 `18 (41)` 形式（5 小时 + 每周）。
+**状态栏**：实时显示六平台已用百分比；全绿时只留数字（安静模式），非全绿时带平台字母，红色档附重置倒计时；AGY 一项以竖线分隔，显示 `38 (46/47)` 形式（5 小时 + 周用量/极限），超限转橙。
 
 ![状态栏](docs/screenshots/menubar.png)
 
@@ -49,7 +51,7 @@ Kimi / MiniMax / GLM 走 API Key；火山方舟走 AK/SK 签名；Gemini 走网�
 | Bark 远程推送 | iOS 端轻量 HTTP 推送（可选） |
 | 数据平滑 | 防 MiniMax 被动流失导致 UI 闪烁 |
 | Gemini 网页登录 | 内嵌浏览器登一次即长期有效，5 分钟独立限频抓取 |
-| Antigravity CLI 接入 | 读 AGY statusLine 钩子落盘的本地快照（`~/.cache/agy-usage/`），无凭证、无网络请求；状态栏显示 5 小时 + 每周双读数 |
+| Antigravity CLI 接入 | 读 AGY statusLine 钩子落盘的本地快照（`~/.cache/agy-usage/`），无凭证、无网络请求；状态栏显示 `38 (46/47)`（5 小时 + 周用量/此刻极限），超限转橙 |
 | 设置面板 | API Key 管理 + Gemini 登录 + 阈值调节 + 频率微调 + Bark 配置 |
 
 ---
@@ -228,7 +230,7 @@ QuotaMonitor/
       MenuBar/               # MenuBarController
       Notifications/         # AlertLevel / AlertStateMachine / NotificationManager / BarkClient
       Settings/              # SettingsView + SettingsWindowController
-  QuotaMonitorTests/         # 208 个单元测试
+  QuotaMonitorTests/         # 216 个单元测试
   docs/                      # 设计文档 + 各版本交付报告
   .github/                   # Issue / PR 模板
   README.md                  # 本文件
@@ -249,14 +251,14 @@ QuotaMonitor/
 swift test
 ```
 
-**当前：208 个测试用例，全部通过，~0.7s**
+**当前：216 个测试用例，全部通过，~0.8s**
 
 | 测试文件 | 用例数 | 验证目标 |
 |----------|--------|----------|
 | SettingsStoreTests | 20 | Keychain + UserDefaults 持久化 + AGY 启用迁移只补一次 |
 | AgyUsageReaderTests | 15 | AGY 快照：剩余↔已用方向 / 过期归零 / 陈旧标记 / 三分支读取 |
 | QuotaSnapshotExporterTests | 14 | 对外快照出口：字段结构 / 原子替换 / 无凭据 |
-| MenuBarControllerTests | 17 | 显示决策 + 竖线分隔 + AGY 周用量括号 |
+| MenuBarControllerTests | 21 | 显示决策 + 竖线分隔 + AGY 周用量/极限括号 + 超限判定 |
 | QuotaErrorTests | 13 | 错误矩阵 |
 | MiniMaxProviderTests | 12 | 反直觉字段 + 多 model 选择 |
 | AlertStateMachineTests | 12 | 3 级阈值 + 5h 去重 |
@@ -276,7 +278,7 @@ swift test
 | DiagHistoryStoreTests | 4 | 诊断历史环形缓冲 |
 | BarkClientTests | 4 | URL 构造 + 编码 + 错误 |
 | VolcengineSignerTests | 3 | V4 签名规范化 |
-| **合计** | **208** | |
+| **合计** | **216** | |
 
 ---
 

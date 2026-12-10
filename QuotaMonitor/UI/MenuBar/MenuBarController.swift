@@ -110,18 +110,44 @@ public struct MenuBarTitlePlan: Equatable {
 
     /// 是否**超了**「此刻应该用到」的线。
     /// 超了 → 状态栏转橙，提醒「按平均速度本来不该用这么多」。
+    ///
+    /// 判定用**四舍五入后的显示值**（与用户看到的数字一致）：
+    /// 显示成 62/58 就是超限，显示成 62/62 就没超。
     public static func isOverWeeklyLimit(weekly: QuotaWindow?, now: Date = Date()) -> Bool {
         guard let weekly, let limit = weeklyLimitPercent(weekly: weekly, now: now) else { return false }
-        return weekly.usedPercent > limit
+        return Int(weekly.usedPercent.rounded()) > Int(limit.rounded())
     }
 
-    /// AGY 主数字右侧的括号内容：**当前周用量 / 此刻的极限**，例：`(50/46)`。
+    /// 超限后「停止使用」还要多久，周已用% 才会回落到此刻极限%（两者相等）。
     ///
-    /// 状态栏形态：`38 (50/46)` —— 5 小时已用 38%，周已用 50%，此刻不该超过 46%。
+    /// 推理：停止使用 → 周已用% **冻结**在当前值；极限% 按周期匀速线性上涨
+    ///   （d(limit)/dt = 100 / 周期长度 %/秒）
+    /// → 追平所需时间 = 差值% ÷ (100 / 周期长度)
+    /// 例：62% vs 58%，7 天周期 → 4% × 168h / 100 = 6.72h ≈ 6h43m
+    ///
+    /// - Returns: 没超限（或取不到周窗口）时返回 nil —— 此时不显示这个时长
+    public static func recoveryDuration(weekly: QuotaWindow?, now: Date = Date()) -> TimeInterval? {
+        guard let weekly, let limit = weeklyLimitPercent(weekly: weekly, now: now) else { return nil }
+        let usedDisplay = Int(weekly.usedPercent.rounded())
+        let limitDisplay = Int(limit.rounded())
+        guard usedDisplay > limitDisplay else { return nil }
+        let gapPercent = Double(usedDisplay - limitDisplay)
+        return gapPercent / 100.0 * QuotaWindow.weeklyPeriodSeconds
+    }
+
+    /// AGY 主数字右侧的括号内容：**当前周用量 / 此刻的极限**，超限时追加追回时长。
+    ///
+    /// 形态：
+    ///   - 没超限 → `(46/47)`
+    ///   - 超限   → `(62/58 (6h43m))` —— 内层括号是「停止使用后多久追回标准线」
     /// 取不到周窗口时返回 nil（不显示括号，退化成纯数字）。
     public static func weeklyParenthetical(weekly: QuotaWindow?, now: Date = Date()) -> String? {
         guard let weekly, let limit = weeklyLimitPercent(weekly: weekly, now: now) else { return nil }
-        return "(\(Int(weekly.usedPercent.rounded()))/\(Int(limit.rounded())))"
+        var text = "(\(Int(weekly.usedPercent.rounded()))/\(Int(limit.rounded())))"
+        if let recovery = recoveryDuration(weekly: weekly, now: now) {
+            text += " (\(compactDuration(recovery)))"
+        }
+        return text
     }
 }
 
@@ -249,6 +275,7 @@ public final class MenuBarController: NSObject {
     private func showContextMenu() {
         let menu = NSMenu()
         menu.addItem(withTitle: "手动刷新", action: #selector(menuRefresh), keyEquivalent: "r")
+        menu.addItem(withTitle: "用量报表...", action: #selector(menuOpenReport), keyEquivalent: "u")
         menu.addItem(withTitle: "设置...", action: #selector(menuOpenSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "导出诊断日志", action: #selector(menuExportDiag), keyEquivalent: "d")
         menu.addItem(.separator())
@@ -261,6 +288,10 @@ public final class MenuBarController: NSObject {
 
     @objc private func menuRefresh() {
         Task { await appState.refresh() }
+    }
+
+    @objc private func menuOpenReport() {
+        ReportWindowController.shared.show()
     }
 
     @objc private func menuOpenSettings() {

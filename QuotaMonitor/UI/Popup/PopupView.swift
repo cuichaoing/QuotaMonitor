@@ -74,6 +74,14 @@ public struct PopupView: View {
                 .foregroundColor(SemanticColors.secondary)
                 .help("管理 API Key 和刷新频率")
 
+                Button("报表") {
+                    ReportWindowController.shared.show()
+                }
+                .buttonStyle(.plain)
+                .font(Typography.caption)
+                .foregroundColor(SemanticColors.secondary)
+                .help("查看各平台的用量趋势与占比报表")
+
                 if let last = store.lastRefreshAt {
                     Text("刷新于 \(last, style: .time)")
                         .font(Typography.caption)

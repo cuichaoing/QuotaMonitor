@@ -30,6 +30,8 @@ public final class AppState: ObservableObject {
 
     /// 对外快照的周期性写盘任务（每 60s 一次，与抓取链路解耦）
     private var snapshotWriterTask: Task<Void, Never>?
+    /// 用量历史周期写入任务（与抓取链路解耦）
+    private var usageHistoryTask: Task<Void, Never>?
 
     public init(settings: SettingsStore = .shared) {
         self.settings = settings
@@ -59,6 +61,7 @@ public final class AppState: ObservableObject {
         }
 
         startSnapshotWriter()
+        startUsageHistoryWriter()
     }
 
     /// 周期写对外快照（60s）。
@@ -78,12 +81,35 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// 周期写用量历史（60s）。
+    ///
+    /// 【为什么要独立于抓取 —— 同 startSnapshotWriter 的理由】
+    /// `refresh()` 要等所有平台都返回才落 store；任何一个平台卡住
+    /// （钥匙串授权弹窗待确认 / WebView 渲染慢 / 网络超时）都会让整轮 refresh 悬空。
+    /// 若历史采样只挂在 refresh 后面 → **卡住时报表一条数据都写不进去**。
+    /// → 周期任务独立跑，写的是 store 里当前显示着的那组水位（与状态栏一致）。
+    ///
+    /// 【与 refresh 后的即时写入不冲突】
+    /// 存储层有 5 分钟降采样（同平台只留最新一条），两处写入最终收敛成 5 分钟一条。
+    private func startUsageHistoryWriter() {
+        usageHistoryTask?.cancel()
+        usageHistoryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60 * NSEC_PER_SEC)
+                guard !Task.isCancelled else { break }
+                self?.recordUsageHistory(self?.store.snapshots ?? [:])
+            }
+        }
+    }
+
     /// 优雅停机
     public func shutdown() {
         logger.info("AppState shutdown")
         scheduler.stop()
         snapshotWriterTask?.cancel()
         snapshotWriterTask = nil
+        usageHistoryTask?.cancel()
+        usageHistoryTask = nil
     }
 
     // MARK: - Refresh
@@ -112,6 +138,11 @@ public final class AppState: ObservableObject {
 
         // 对外只读快照出口（CC-Remote 等外部消费者）：写内存里已有的读数，不碰凭据
         writeExternalSnapshot()
+
+        // 用量历史采样（报表的数据源）：把当前各平台的配额水位落一份
+        // 【注意】各平台 API 只给「当前窗口」用量，没有历史可回填 → 只能从现在开始积累。
+        // 写入是异步的、失败静默（历史挂了不影响主功能）。
+        recordUsageHistory(newSnapshots)
 
         // Gemini 会话异常首报：提醒用户去设置重新登录（节流：1 小时最多一次）
         await notifyGeminiSessionIssueIfNeeded(newErrors: newErrors)
@@ -189,6 +220,18 @@ public final class AppState: ObservableObject {
             body: err.localizedDescription + "。点状态栏图标 → 设置 → 登录 Gemini。")
     }
     private var lastGeminiSessionNoticeAt: Date?
+
+    // MARK: - 用量历史
+
+    /// 把本轮刷新拿到的各平台快照采样进历史库（报表的数据源）
+    private func recordUsageHistory(_ snapshots: [ProviderKind: ProviderQuota]) {
+        let samples = snapshots.values.compactMap { UsageSample(quota: $0) }
+        guard !samples.isEmpty else { return }
+        Task {
+            await UsageHistoryStore.shared.write(samples)
+            await UsageHistoryStore.shared.prune()
+        }
+    }
 
     // MARK: - Diagnostics Export
 

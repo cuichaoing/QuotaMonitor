@@ -115,6 +115,53 @@ final class MenuBarControllerTests: XCTestCase {
         XCTAssertFalse(MenuBarTitlePlan.isOverWeeklyLimit(weekly: nil, now: Self.baseNow))
     }
 
+    // MARK: - AGY 超限后「停止使用」的追回时长
+
+    /// 构造一个「此刻极限 = 58%」的周窗口：
+    /// 周期起点 = resetAt − 7 天，要让此刻已过 58%，now 需比 baseNow 晚 48384s（13.44h）
+    private static func weeklyAt58() -> (weekly: QuotaWindow, now: Date) {
+        let now = Self.baseNow.addingTimeInterval(48_384)
+        let weekly = Self.weekly(used: 62, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        return (weekly, now)
+    }
+
+    /// 62% vs 58% → 超限 → 括号追加「停止使用后多久追回标准线」
+    func testWeeklyParenthetical_overLimit_appendsRecoveryDuration() {
+        let (weekly, now) = Self.weeklyAt58()
+        XCTAssertEqual(
+            MenuBarTitlePlan.weeklyParenthetical(weekly: weekly, now: now),
+            "(62/58) (6h43m)",
+            "超限时：当前周用量/此刻极限，再跟一个「停止使用后多久追回」的括号")
+    }
+
+    /// 追回时长 = 差值% × 7 天周期 / 100
+    /// 4% × 168h / 100 = 6.72h = 24192s
+    func testRecoveryDuration_usesSevenDayPeriod() {
+        let (weekly, now) = Self.weeklyAt58()
+        let d = MenuBarTitlePlan.recoveryDuration(weekly: weekly, now: now)
+        XCTAssertEqual(d ?? 0, 24_192, accuracy: 1)
+    }
+
+    /// 没超限 → 不给追回时长（括号里不出现第三层）
+    func testRecoveryDuration_nilWhenNotOver() {
+        let weekly = Self.weekly(used: 50, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        XCTAssertNil(MenuBarTitlePlan.recoveryDuration(weekly: weekly, now: Self.baseNow))
+        XCTAssertEqual(MenuBarTitlePlan.weeklyParenthetical(weekly: weekly, now: Self.baseNow), "(50/50)")
+    }
+
+    /// 左右显示值相等 → 不显示追回时长（用户明确要求）
+    func testRecoveryDuration_nilWhenDisplayValuesEqual() {
+        // 实际 58.4% vs 58.4% → 显示 58/58 → 视为未超限
+        let weekly = Self.weekly(used: 58.4, resetAt: Self.baseNow.addingTimeInterval(3.5 * 86400))
+        let now = Self.baseNow.addingTimeInterval(48_384)
+        XCTAssertNil(MenuBarTitlePlan.recoveryDuration(weekly: weekly, now: now))
+    }
+
+    /// 取不到周窗口 → 无追回时长
+    func testRecoveryDuration_nilWhenNoWeeklyWindow() {
+        XCTAssertNil(MenuBarTitlePlan.recoveryDuration(weekly: nil, now: Self.baseNow))
+    }
+
     // MARK: - 状态栏分段版式（v1.6.0 · AGY）
 
     /// AGY 用竖线与左边的常规项分隔，其余平台仍是两个空格

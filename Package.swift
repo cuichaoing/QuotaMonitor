@@ -15,7 +15,8 @@ let package = Package(
                 "Resources/QuotaMonitor.entitlements"
             ],
             linkerSettings: [
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                .linkedLibrary("sqlite3")   // 用量历史库（系统自带，无第三方依赖）
             ]
         ),
         .testTarget(

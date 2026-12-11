@@ -59,6 +59,8 @@ public struct ProviderCardView: View {
                             .font(Typography.caption.monospacedDigit())
                             .foregroundColor(SemanticColors.secondary)
                     }
+                    // 7 天配额的重置信息：还剩多久 + 具体哪天几点重置
+                    WeeklyResetInfo(resetAt: weekly.resetAt)
                 }
             } else if let error = error {
                 Text(error.localizedDescription)

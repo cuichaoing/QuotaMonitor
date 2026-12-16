@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: macOS 13+](https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey.svg)](#系统要求)
 [![Swift: 5.9+](https://img.shields.io/badge/Swift-5.9%2B-orange.svg)](https://swift.org)
-[![Tests: 232/232](https://img.shields.io/badge/tests-232%2F232%20passing-brightgreen.svg)](#单元测试)
+[![Tests: 238/238](https://img.shields.io/badge/tests-238%2F238%20passing-brightgreen.svg)](#单元测试)
 
 macOS 状态栏原生应用，实时监控 Kimi Code / MiniMax / 智谱 GLM / **Google Gemini** / **火山方舟 Volcengine** / **Google Antigravity CLI** 六大平台的配额百分比、剩余量与重置倒计时。
 
@@ -31,6 +31,8 @@ Kimi / MiniMax / GLM 走 API Key；火山方舟走 AK/SK 签名；Gemini 走网�
 ![状态栏](docs/screenshots/menubar.png)
 
 **Popup 面板**：点击状态栏图标展开，查看各平台 5h 窗口配额、重置倒计时与刷新状态。
+有 7 天配额的平台（AGY / Gemini / GLM / 火山）还会显示周窗口的**剩余时长**（`余 1 天 18 小时`）
+与**绝对重置时刻**（`12月13日 00:24 重置`）。
 底部「报表」按钮（或状态栏右键 →「用量报表…」）打开**用量报表窗口**。
 
 ![Popup](docs/screenshots/popup.png)
@@ -241,7 +243,7 @@ QuotaMonitor/
       MenuBar/               # MenuBarController
       Notifications/         # AlertLevel / AlertStateMachine / NotificationManager / BarkClient
       Settings/              # SettingsView + SettingsWindowController
-  QuotaMonitorTests/         # 232 个单元测试
+  QuotaMonitorTests/         # 238 个单元测试
   docs/                      # 设计文档 + 各版本交付报告
   .github/                   # Issue / PR 模板
   README.md                  # 本文件
@@ -262,7 +264,7 @@ QuotaMonitor/
 swift test
 ```
 
-**当前：232 个测试用例，全部通过，~0.8s**
+**当前：238 个测试用例，全部通过，~0.9s**
 
 | 测试文件 | 用例数 | 验证目标 |
 |----------|--------|----------|
@@ -291,7 +293,9 @@ swift test
 | BarkClientTests | 4 | URL 构造 + 编码 + 错误 |
 | VolcengineSignerTests | 3 | V4 签名规范化 |
 | ReportRenderTests | 1 | 报表离线渲染成 PNG（开发自查用） |
-| **合计** | **232** | |
+| QuotaResetFormatterTests | 5 | 重置文案格式（分钟/小时/天+小时/绝对时间） |
+| PopupRenderTests | 1 | Popup 卡片离线渲染成 PNG（开发自查用） |
+| **合计** | **238** | |
 
 ---
 

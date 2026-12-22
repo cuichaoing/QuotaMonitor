@@ -81,4 +81,19 @@ public enum QuotaError: LocalizedError, Sendable {
             return false
         }
     }
+
+    /// 是否属于「会话问题」（未登录 / 登录过期）
+    ///
+    /// 【为什么要单独分一类】会话问题**不是机器故障**：
+    ///   - 网络断连 / 超时 / 限流 / 5xx → 红色 `!`，机器自己会恢复，等着就行
+    ///   - 未登录 / 登录过期 → 橙色 `↻`，**必须人去重新登录**，等着不会好
+    /// 混成一个符号的话，用户只能逐个平台点开 Popup 才知道发生了什么。
+    public var isSessionIssue: Bool {
+        switch self {
+        case .sessionMissing, .sessionExpired:
+            return true
+        default:
+            return false
+        }
+    }
 }

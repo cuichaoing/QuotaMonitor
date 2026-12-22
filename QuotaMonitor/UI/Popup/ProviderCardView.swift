@@ -27,7 +27,11 @@ public struct ProviderCardView: View {
                     .font(Typography.heading)
                 Spacer()
                 if let error = error {
-                    statusBadge(text: errorShortText(error), color: SemanticColors.error)
+                    // 颜色语义与状态栏一致：
+                    //   橙 = 会话问题（未登录 / 登录过期，得人去重新登录）
+                    //   红 = 机器故障（断连 / 限流 / 5xx，等它自己好）
+                    statusBadge(text: errorShortText(error),
+                               color: error.isSessionIssue ? SemanticColors.critical : SemanticColors.error)
                 } else if let display = quota?.displayPercent, let raw = quota?.primaryUsedPercent {
                     Text("\(display)%")
                         .font(Typography.heading)

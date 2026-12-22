@@ -15,8 +15,12 @@ import os
 /// 修复 BUG-2026-06-18-01 根因 B：状态栏此前只读 snapshots、忽略 errors，
 /// 导致某平台失败时状态栏仍显示旧百分比或 "--"，与 Popup 的 "离线" 红标不一致。
 public enum MenuBarSegment: Equatable {
-    /// 本轮抓取失败 → 状态栏显示 "!"
+    /// 本轮抓取失败（网络 / 限流 / 5xx / 解析失败等机器故障）→ 状态栏显示 "!"（红色）
     case failed
+    /// 会话失效（未登录 / 登录过期）→ 状态栏显示 "↻"（橙色）
+    /// 【与 failed 分开】会话问题**等着不会好**，必须人去重新登录；
+    /// 机器故障则自己会恢复。混成一个符号，用户只能逐个点开 Popup 才知道原因。
+    case sessionIssue
     /// 成功 → 显示百分比（displayPercent 四舍五入；rawPercent 原始值用于配色阈值判定）
     case value(displayPercent: Int, rawPercent: Double)
     /// 无数据 → 显示 "--"
@@ -24,7 +28,10 @@ public enum MenuBarSegment: Equatable {
 
     /// 决策优先级：error > 成功快照 > 占位
     public static func resolve(snapshot: ProviderQuota?, error: QuotaError?) -> MenuBarSegment {
-        if error != nil { return .failed }
+        if let error {
+            // 会话问题单列一档（状态栏用 ↻ 橙色），其余故障仍用 ! 红色
+            return error.isSessionIssue ? .sessionIssue : .failed
+        }
         if let snap = snapshot, let raw = snap.primaryUsedPercent {
             return .value(displayPercent: snap.displayPercent ?? 0, rawPercent: raw)
         }
@@ -41,8 +48,10 @@ public struct MenuBarTitlePlan: Equatable {
     public enum Item: Equatable {
         /// 正常数值（isExhausted = 进入红色档，需要附倒计时）
         case value(kind: ProviderKind, displayPercent: Int, rawPercent: Double, isExhausted: Bool)
-        /// 抓取失败
+        /// 抓取失败（机器故障）→ 红色 "!"
         case failed(kind: ProviderKind)
+        /// 会话失效（未登录 / 登录过期）→ 橙色 "↻"
+        case sessionIssue(kind: ProviderKind)
         /// 无数据
         case placeholder(kind: ProviderKind)
     }
@@ -70,6 +79,8 @@ public struct MenuBarTitlePlan: Equatable {
                     isExhausted: raw >= dangerThreshold))
             case .failed:
                 built.append(.failed(kind: kind))
+            case .sessionIssue:
+                built.append(.sessionIssue(kind: kind))
             case .placeholder:
                 built.append(.placeholder(kind: kind))
             }
@@ -84,6 +95,18 @@ public struct MenuBarTitlePlan: Equatable {
             return false
         }
     }
+
+    // MARK: - 状态栏失败标记符号
+
+    /// 机器故障（断连 / 超时 / 限流 / 5xx / 解析失败）的符号
+    public static let failureSymbol = "!"
+    /// 会话失效（未登录 / 登录过期）的符号
+    ///
+    /// 【为什么是 U+21BB (↻) 而不是 U+27F3 (⟳)】2026-12-22 字形实测：
+    /// 状态栏用 `NSFont.monospacedDigitSystemFont`，⟳ 在该字体里**没有字形**
+    /// （CTFontGetGlyphsForCharacters 返回 0，实际绘制落回 fallback 变成小糊块）；
+    /// ↻ 造型几乎一致（圆弧箭头）且字形完好。
+    public static let sessionIssueSymbol = "↻"
 
     /// 紧凑倒计时文案：1h56m / 45m / 12s
     public static func compactDuration(_ seconds: TimeInterval) -> String {
@@ -368,8 +391,17 @@ public final class MenuBarController: NSObject {
             switch item {
             case .failed:
                 attributed.append(NSAttributedString(
-                    string: "\(lead)!",
+                    string: "\(lead)\(MenuBarTitlePlan.failureSymbol)",
                     attributes: [.foregroundColor: NSColor.systemRed, .font: monoFont]
+                ))
+            case .sessionIssue:
+                // 会话失效（未登录 / 登录过期）→ 橙色 "↻"
+                // 【符号选择】U+27F3 (⟳) 在系统等宽字体里**没有字形**（实测渲染成小糊块），
+                //   改用 U+21BB (↻) —— 同一个圆弧箭头造型，字形完好（2026-12-22 字形实测）。
+                // 【颜色语义】红色 = 机器故障（等它自己好）；橙色 = 要人去处理（重新登录）。
+                attributed.append(NSAttributedString(
+                    string: "\(lead)\(MenuBarTitlePlan.sessionIssueSymbol)",
+                    attributes: [.foregroundColor: NSColor.systemOrange, .font: monoFont]
                 ))
             case .value(let kind, let display, let raw, let isExhausted):
                 // 【Antigravity】周用量对比：实际 vs 「此刻应该用到」的极限
@@ -424,6 +456,7 @@ public final class MenuBarController: NSObject {
         switch item {
         case .value(let kind, _, _, _): return kind
         case .failed(let kind): return kind
+        case .sessionIssue(let kind): return kind
         case .placeholder(let kind): return kind
         }
     }

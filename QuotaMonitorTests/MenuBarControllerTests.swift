@@ -8,6 +8,8 @@
 //
 
 import XCTest
+import AppKit
+import CoreText
 @testable import QuotaMonitor
 
 final class MenuBarControllerTests: XCTestCase {
@@ -39,6 +41,71 @@ final class MenuBarControllerTests: XCTestCase {
         let seg = MenuBarSegment.resolve(snapshot: snap, error: .networkUnreachable(.minimax))
         XCTAssertEqual(seg, .failed,
                        "error 必须优先于旧 snapshot，否则状态栏会显示陈旧的 80% 而 Popup 显示离线")
+    }
+
+    // MARK: - 会话问题 vs 机器故障（状态栏符号分流）
+
+    /// 会话失效（登录过期）→ 单列一档，状态栏用橙色 ↻
+    func testResolve_sessionExpired_showsSessionIssue() {
+        let snap = makeQuota(used: 33)
+        let seg = MenuBarSegment.resolve(snapshot: snap, error: .sessionExpired(.gemini))
+        XCTAssertEqual(seg, .sessionIssue,
+                       "登录过期不是机器故障，要和断连区分开（等着不会好，得人去重登）")
+    }
+
+    /// 未登录同理
+    func testResolve_sessionMissing_showsSessionIssue() {
+        let seg = MenuBarSegment.resolve(snapshot: nil, error: .sessionMissing(.gemini))
+        XCTAssertEqual(seg, .sessionIssue)
+    }
+
+    /// 其余错误仍走故障档（红色 !）
+    func testResolve_otherErrors_stayFailed() {
+        XCTAssertEqual(
+            MenuBarSegment.resolve(snapshot: nil, error: .networkUnreachable(.glm)),
+            .failed)
+        XCTAssertEqual(
+            MenuBarSegment.resolve(snapshot: nil, error: .rateLimited(.kimi, retryAfter: 30)),
+            .failed)
+        XCTAssertEqual(
+            MenuBarSegment.resolve(snapshot: nil, error: .decodingFailed(.gemini, underlying: "x")),
+            .failed)
+        XCTAssertEqual(
+            MenuBarSegment.resolve(snapshot: nil, error: .keyMissing(.minimax)),
+            .failed)
+    }
+
+    /// 两个符号必须不同，且都是单字符（状态栏每位只占一格）
+    func testFailureSymbols_areDistinctAndSingleChar() {
+        XCTAssertNotEqual(MenuBarTitlePlan.failureSymbol, MenuBarTitlePlan.sessionIssueSymbol)
+        XCTAssertEqual(MenuBarTitlePlan.failureSymbol.count, 1)
+        XCTAssertEqual(MenuBarTitlePlan.sessionIssueSymbol.count, 1)
+    }
+
+    /// 符号必须是系统等宽字体里**有字形**的字符
+    /// （U+27F3 ⟳ 在 monospacedDigitSystemFont 里无字形，实测渲染成小糊块 → 只能用 U+21BB ↻）
+    func testSessionIssueSymbol_hasGlyphInStatusBarFont() throws {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        let scalars = MenuBarTitlePlan.sessionIssueSymbol.unicodeScalars
+        XCTAssertEqual(scalars.count, 1)
+        let value = try XCTUnwrap(scalars.first).value
+        XCTAssertEqual(value, 0x21BB, "用的是 U+21BB (↻)；U+27F3 (⟳) 在该字体里没有字形")
+        // 真实查一次字体字形覆盖
+        var utf16 = Array(MenuBarTitlePlan.sessionIssueSymbol.utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+        let ok = CTFontGetGlyphsForCharacters(font as CTFont, &utf16, &glyphs, utf16.count)
+        XCTAssertTrue(ok && glyphs[0] != 0, "状态栏字体里必须有 ↻ 的字形，否则显示成豆腐块")
+    }
+
+    /// TitlePlan：会话问题也要占据一个 item（不能被当成普通失败丢掉）
+    func testTitlePlan_sessionIssueProducesItem() {
+        let plan = MenuBarTitlePlan(
+            snapshots: [:],
+            errors: [.gemini: .sessionExpired(.gemini)],
+            warningThreshold: 75,
+            dangerThreshold: 95)
+        XCTAssertTrue(plan.items.contains { if case .sessionIssue = $0 { return true } else { return false } })
+        XCTAssertFalse(plan.quiet, "有问题的平台不能进安静模式")
     }
 
     // MARK: - 取整一致性（复用 v1.0.6 displayPercent 四舍五入规则）

@@ -74,4 +74,23 @@ final class PopupRenderTests: XCTestCase {
         try png.write(to: out)
         print("✅ Popup 卡片预览已渲染：\(out.path)")
     }
+
+    /// 渲染「Gemini 登录过期」态：应显示「登录过期」徽标 + 「重新登录 Google」按钮
+    /// （BUG-2026-12-22-01 的落地验收：会话失效不再显示成「解析」，且能一键重登）
+    func testRenderGeminiSessionExpiredCardPreviewPNG() throws {
+        let card = ProviderCardView(kind: .gemini, quota: nil, error: .sessionExpired(.gemini))
+            .padding(Spacing.sm)
+            .frame(width: 320)
+            .background(Color(NSColor.windowBackgroundColor))
+
+        let renderer = ImageRenderer(content: card)
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.nsImage, "ImageRenderer 渲染失败")
+        let tiff = try XCTUnwrap(image.tiffRepresentation)
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        let out = URL(fileURLWithPath: "/tmp/quota_popup_gemini_expired.png")
+        try png.write(to: out)
+        print("✅ Gemini 登录过期卡片预览已渲染：\(out.path)")
+    }
 }

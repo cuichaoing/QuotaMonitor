@@ -68,6 +68,11 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
     /// 每次都排一个 Task 关闭窗口会导致「同一窗口被关两次」→ NSWindow 过度释放崩溃
     private var loginAutoCloseScheduled = false
 
+    /// Google 会话 cookie 落盘仓（重启后恢复登录用）
+    private let cookieVault: GeminiCookieVault
+    /// 本进程是否已恢复过落盘 cookie（只恢复一次）
+    private var cookiesRestored = false
+
     /// 抓取节流
     private var lastFetchAt: Date?
     private var cachedQuota: ProviderQuota?
@@ -80,8 +85,10 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
 
     // MARK: - Init
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard,
+                cookieVault: GeminiCookieVault = GeminiCookieVault()) {
         self.defaults = defaults
+        self.cookieVault = cookieVault
         let raw = defaults.string(forKey: Keys.sessionState)
         self.sessionState = SessionState(rawValue: raw ?? "") ?? .notLoggedIn
         super.init()
@@ -132,6 +139,7 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
 
     /// 退出登录：清空会话数据 + 状态复位
     public func logout() async {
+        cookieVault.clear()
         dataStore.removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
             modifiedSince: .distantPast
@@ -170,6 +178,10 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
             throw QuotaError.sessionMissing(.gemini)
         }
 
+        // 首次抓取前先恢复落盘的 Google 会话 cookie
+        // （非沙盒 WKWebView 不落盘 cookie → App 一重启就掉登录，2026-12-22 实测根因）
+        await restoreCookiesIfNeeded()
+
         let webView = ensureFetchWebView()
         webView.load(URLRequest(url: Self.usageURL))
 
@@ -184,8 +196,26 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
                 throw QuotaError.sessionExpired(.gemini)
             }
 
+            // 先看「用量元素在不在」——它在就一定是登录态（能出数），
+            // 【顺序很重要】放在登录墙判定**之前**，避免已登录时被误判成过期。
+            let ready = (try? await evaluateBool(
+                webView, script: "!!document.querySelector('[data-testid=\"current-usage\"]')")
+            ) ?? false
+            if ready {
+                let quota = try await extractAndBuild(webView: webView)
+                await persistCookies()
+                return quota
+            }
+
             // 未登录时 usage 页会被软跳到 /app 登录墙（不跳账号域），提前收手
-            if let url = webView.url, isAppLanding(url), !(await hasGoogleAuthCookies()) {
+            //
+            // 【关键 · BUG-2026-12-22-01】判据**不能**再加「没有认证 cookie」条件：
+            //   cookie 过期后**仍留在 cookie jar 里**（WebKit 不主动清理已过期的），
+            //   hasGoogleAuthCookies() 照样返回 true → 登录墙判断被跳过
+            //   → 白等满 45s 超时 → 报成「响应解析失败」（误导性报错，用户以为是页面改版）
+            //   实测：2026-12-22 Gemini 连挂 7 天、177 次全是同一句解析失败，真实原因是会话过期。
+            // usage 页在登录状态下**不会**落到 /app（元素先命中就 return 了），所以这里安全。
+            if Self.isLoginLanding(url: webView.url) {
                 if sessionState == .notLoggedIn {
                     throw QuotaError.sessionMissing(.gemini)
                 }
@@ -193,26 +223,107 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
                 throw QuotaError.sessionExpired(.gemini)
             }
 
-            let ready = (try? await evaluateBool(
-                webView, script: "!!document.querySelector('[data-testid=\"current-usage\"]')")
-            ) ?? false
-            if ready {
-                return try await extractAndBuild(webView: webView)
-            }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
 
+        // 超时收尾：**先抓页面真实状态再判错**
+        // 【为什么要诊断】「Google 改版」与「会话失效但没跳登录墙」原本都落到同一句
+        // 「usage 页渲染超时」里，光看错误无法区分（2026-12-22 实测：Gemini 连挂 7 天，
+        // 177 次全是同一句话）。这里把 URL / 标题 / 全部 data-testid / 正文片段记进日志，
+        // 一次就能看出是页面结构变了、还是停在登录墙、还是压根没加载出来。
+        let diag = await captureTimeoutDiagnostics(webView)
+        logger.error("render timeout diagnostics: \(diag, privacy: .public)")
+
         // 超时收尾：区分「会话问题」与「真渲染失败」
-        // 未登录时 gemini.google.com/usage 会被 JS 软跳到 /app（登录墙，HTTP 200），
-        // 此时既没有 accounts.google.com 跳转、也没有认证 cookie → 判会话问题而非解析失败
-        if await hasGoogleAuthCookies() {
-            throw QuotaError.decodingFailed(.gemini, underlying: "usage 页渲染超时（\(Self.renderTimeout)s）")
+        // 未登录时 gemini.google.com/usage 会被 JS 软跳到 /app（登录墙，HTTP 200）。
+        // 【BUG-2026-12-22-01】判会话问题时**先看 URL**（跳到 /app 就是登录墙），
+        //   再看认证 cookie —— cookie 过期后仍留在 jar 里，不能作为「已登录」的证据。
+        // 判会话问题要两条证据之一：
+        //   a) 页面停在 /app **且** 页面上有「登录」入口（真的登出墙）
+        //   b) 完全没有 Google 认证 cookie（从没登过 / cookie 被清）
+        // 单纯「URL 在 /app」不足以定罪 —— 已登录用户也可能被 Google 甩到 /app，
+        // 那种情况属于页面改版/跳转异常，应报解析失败而不是让用户白重登一次。
+        let landedOnLoginWall = Self.isLoginLanding(url: webView.url)
+        let loginWallMarker = await hasLoginWallMarker(webView)
+        let stillHasAuthCookie = await hasGoogleAuthCookies()
+        if (landedOnLoginWall && loginWallMarker) || !stillHasAuthCookie {
+            if sessionState == .notLoggedIn {
+                throw QuotaError.sessionMissing(.gemini)
+            }
+            sessionState = .expired
+            throw QuotaError.sessionExpired(.gemini)
         }
-        if sessionState == .notLoggedIn {
-            throw QuotaError.sessionMissing(.gemini)
+        throw QuotaError.decodingFailed(.gemini, underlying: "usage 页渲染超时（\(Self.renderTimeout)s）")
+    }
+
+    /// 渲染超时时的**页面快照**（纯诊断，不参与判定）
+    ///
+    /// 采集内容：
+    ///   - 最终 URL（页面被软跳到哪了）
+    ///   - document.title
+    ///   - 页面上全部 `data-testid`（去重，最多 30 个）→ 改版后能直接看到新选择器名
+    ///   - body 正文前 400 字（登录提示 / 「使用情况」/ 空骨架都能看出来）
+    ///
+    /// 【隐私】正文里可能出现登录邮箱 → 输出前脱敏。
+    private func captureTimeoutDiagnostics(_ webView: WKWebView) async -> String {
+        let url = webView.url?.absoluteString ?? "(nil)"
+        let script = """
+        (function(){
+          try {
+            var ids = [];
+            var els = document.querySelectorAll('[data-testid]');
+            for (var i = 0; i < els.length && ids.length < 30; i++) {
+              var v = els[i].getAttribute('data-testid');
+              if (v && ids.indexOf(v) === -1) ids.push(v);
+            }
+            var txt = (document.body && document.body.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 400);
+            return JSON.stringify({title: document.title, ids: ids, text: txt});
+          } catch (e) {
+            return JSON.stringify({error: String(e)});
+          }
+        })()
+        """
+        guard let json = try? await evaluateString(webView, script: script),
+              let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return "url=\(url) | diag-extract-failed"
         }
-        sessionState = .expired
-        throw QuotaError.sessionExpired(.gemini)
+        let title = obj["title"] as? String ?? ""
+        let ids = (obj["ids"] as? [String] ?? []).joined(separator: ",")
+        let text = Self.redactEmails(obj["text"] as? String ?? "")
+        return "url=\(url) | title=\(title) | testids=[\(ids)] | text=\(text)"
+    }
+
+    /// 日志脱敏：把邮箱换成 ***（usage 页正文一般没有，但登录墙会显示账号）
+    private static func redactEmails(_ text: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}") else {
+            return text
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return re.stringByReplacingMatches(in: text, range: range, withTemplate: "***@***")
+    }
+
+    /// 页面上是否出现「登录」入口（真正的登出墙标志）
+    ///
+    /// 未登录时 gemini.google.com/app 的正文/按钮里有「登录」；
+    /// 已登录用户的 /app 页面没有（只有「对话 / 任务」等入口）。
+    /// 用来把「会话过期」和「页面改版」分开，避免让用户白重登一次。
+    private func hasLoginWallMarker(_ webView: WKWebView) async -> Bool {
+        let script = """
+        (function(){
+          try {
+            var text = (document.body && document.body.innerText || '');
+            if (text.indexOf('登录') !== -1) return true;
+            var btns = document.querySelectorAll('a,button');
+            for (var i = 0; i < btns.length; i++) {
+              var t = (btns[i].innerText || '').trim();
+              if (t === '登录' || t === 'Sign in' || t === 'Log in') return true;
+            }
+            return false;
+          } catch (e) { return false; }
+        })()
+        """
+        return (try? await evaluateBool(webView, script: script)) ?? false
     }
 
     /// 渲染完成后从 DOM 提取并组装统一配额模型
@@ -349,8 +460,14 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
     }
 
     /// 被动登录墙判定：未登录时 /usage 被 JS 软跳到 /app（HTTP 200，不跳账号域）
-    private func isAppLanding(_ url: URL) -> Bool {
-        url.path.hasPrefix("/app")
+    /// 页面是否停在「未登录的聊天首页」= 登录墙。
+    ///
+    /// usage 页在登录状态下永远不会落到 /app → 「跳到 /app」本身就是登录墙的**充分条件**。
+    /// 【不要】在这里加「没有认证 cookie」条件 —— cookie 过期后仍留在 cookie jar 里，
+    /// 会把会话失效误判成渲染失败（见 BUG-2026-12-22-01）。
+    nonisolated static func isLoginLanding(url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.path.hasPrefix("/app")
     }
 
     /// 认证 cookie 判据（SID/SSID/HSID/SAPISID 等 HttpOnly，JS 读不到，只能从 cookie store 读）。
@@ -364,6 +481,38 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
         return cookies.contains { cookie in
             authNames.contains(cookie.name) && cookie.domain.contains("google.com")
         }
+    }
+
+    /// 把 WebKit 里的 google cookie 导出落盘（下次启动恢复）
+    ///
+    /// 【为什么】macOS 非沙盒 app 的 WKWebView **不持久化 cookie**
+    /// （`~/Library/WebKit/app.quotamonitor/WebsiteData/Default/Cookies` 恒 0 字节）
+    /// → App 一重启就掉 Google 登录 → Gemini 长期显示「登录过期」。
+    /// 实测：2026-12-16 重启后 Gemini 再没成功过，其余 5 个平台全部正常。
+    private func persistCookies() async {
+        let cookies = await withCheckedContinuation { (cont: CheckedContinuation<[HTTPCookie], Never>) in
+            dataStore.httpCookieStore.getAllCookies { cont.resume(returning: $0) }
+        }
+        cookieVault.save(cookies)
+        logger.info("persisted google cookies to vault")
+    }
+
+    /// 启动后首次抓取前，把落盘的会话 cookie 灌回 WebKit
+    ///
+    /// 只恢复**未过期**的 cookie；恢复后仍由服务器判定会话是否有效，
+    /// 失效了会走「登录过期」分支（不会误报解析失败）。
+    private func restoreCookiesIfNeeded() async {
+        guard !cookiesRestored else { return }
+        cookiesRestored = true
+        let cookies = cookieVault.load()
+        guard !cookies.isEmpty else {
+            logger.info("no persisted google cookies — need login")
+            return
+        }
+        for cookie in cookies {
+            await dataStore.httpCookieStore.setCookie(cookie)
+        }
+        logger.info("restored \(cookies.count) google cookies from vault")
     }
 
     @discardableResult
@@ -413,6 +562,7 @@ extension GeminiSessionManager: WKNavigationDelegate, WKUIDelegate, NSWindowDele
             }
             self.sessionState = .loggedIn
             self.logger.info("auth cookie present — session established")
+            await self.persistCookies()
 
             // 稍等片刻让用户看到登录成功，再自动关窗
             try? await Task.sleep(nanoseconds: 1_500_000_000)

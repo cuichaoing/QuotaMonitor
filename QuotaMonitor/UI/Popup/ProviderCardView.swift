@@ -67,6 +67,24 @@ public struct ProviderCardView: View {
                     .font(Typography.caption)
                     .foregroundColor(SemanticColors.secondary)
                     .lineLimit(2)
+                // 会话失效（未登录 / 登录过期）→ 直接给一键重登按钮，
+                // 省得用户去设置面板翻（BUG-2026-12-22-01 的落地动作）
+                if kind == .gemini, isSessionProblem(error) {
+                    // 用 .plain + 自绘胶囊底（不用 .link / .bordered）：
+                    // 那些样式走 AppKit 控件，ImageRenderer 渲染成黄块 + 禁止符，
+                    // 自绘则任何渲染路径都正常（也便于截图自查）。
+                    Button {
+                        GeminiSessionManager.shared.openLoginWindow()
+                    } label: {
+                        Text("重新登录 Google")
+                            .font(Typography.caption)
+                            .foregroundColor(Color.accentColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.15), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             } else {
                 Text(emptyStateText)
                     .font(Typography.caption)
@@ -76,6 +94,14 @@ public struct ProviderCardView: View {
         .padding(Spacing.sm)
         .background(SemanticColors.cardBackground)
         .cornerRadius(8)
+    }
+
+    /// 是否属于「会话问题」（需要用户重新登录，而不是解析失败）
+    private func isSessionProblem(_ error: QuotaError) -> Bool {
+        switch error {
+        case .sessionMissing, .sessionExpired: return true
+        default: return false
+        }
     }
 
     /// 无数据时的说明文案（不同形态的平台缺的东西不一样）

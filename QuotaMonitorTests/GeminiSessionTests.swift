@@ -74,6 +74,27 @@ final class GeminiSessionTests: XCTestCase {
         XCTAssertTrue(err.isRetryable, "过期后每轮仍可重试（Google 侧可能自愈）")
     }
 
+    // MARK: - 登录墙判据（BUG-2026-12-22-01）
+
+    /// 未登录时 usage 页被软跳到 /app（聊天首页），这是登录墙的**充分条件**。
+    /// 判据里**不能**再加「没有认证 cookie」—— cookie 过期后仍留在 cookie jar 里，
+    /// WebKit 不主动清理 → 会把会话失效误判成「渲染超时/解析失败」。
+    func testIsLoginLanding_appPathIsLoginWall() {
+        XCTAssertTrue(GeminiSessionManager.isLoginLanding(
+            url: URL(string: "https://gemini.google.com/app")))
+        XCTAssertTrue(GeminiSessionManager.isLoginLanding(
+            url: URL(string: "https://gemini.google.com/app/")))
+    }
+
+    /// usage 页本身不是登录墙
+    func testIsLoginLanding_usagePageIsNotLoginWall() {
+        XCTAssertFalse(GeminiSessionManager.isLoginLanding(
+            url: URL(string: "https://gemini.google.com/usage")))
+        XCTAssertFalse(GeminiSessionManager.isLoginLanding(
+            url: URL(string: "https://accounts.google.com/signin")))
+        XCTAssertFalse(GeminiSessionManager.isLoginLanding(url: nil))
+    }
+
     /// 状态栏字母：K=Kimi M=MiniMax G=Google Gemini Z=智谱 GLM
     func testProviderKind_lettersAndOrder() {
         let sorted = ProviderKind.allCases.sorted { $0.sortOrder < $1.sortOrder }

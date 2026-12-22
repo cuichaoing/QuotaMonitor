@@ -4,6 +4,52 @@ QuotaMonitor 版本变更历史。
 
 ---
 
+## [1.10.1] - 2026-12-22
+
+**修复 Gemini 网页版长期显示叹号「响应解析失败 / Usage 页面渲染超时」**。
+
+### 根因（两条，互相叠加）
+
+1. **App 一重启就掉 Google 登录**（真根因）
+   - macOS **非沙盒** app 的 WKWebView **不落盘 cookie**
+     （`~/Library/WebKit/app.quotamonitor/WebsiteData/Default/Cookies` 恒 0 字节）
+   - 实测：Gemini 12-10 ~ 12-15 正常取数（期间 App 未重启）→ 12-16 App 重启后
+     Gemini **再没成功过**，而其余 5 个平台全部正常 → 排除「Google 改版」
+   - WebKit 的 cookie jar 里**过期 cookie 仍在**（WebKit 不主动清理），
+     所以「有没有认证 cookie」不能当作「是否已登录」的判据
+2. **会话失效被误报成「解析失败」**（误导性报错）
+   - 旧判据：`isAppLanding(url) && !hasGoogleAuthCookies()`
+   - 过期 cookie 仍在 jar 里 → `hasGoogleAuthCookies()` 照样 true → 登录墙判断被跳过
+     → 白等满 45s 超时 → 报「响应解析失败 / Usage 页面渲染超时」
+   - 实测 2026-12-22：连续 177 次失败，全是同一句误导性报错
+
+### 改动
+
+- **会话 cookie 落盘 / 恢复**（新增 `Services/WebSession/GeminiCookieVault.swift`）
+  - 登录成功 / 每次抓取成功后把 google.com 域 cookie 导出到
+    `~/Library/Application Support/QuotaMonitor/gemini_cookies.json`（0600，目录 0700）
+  - 下次启动首次抓取前灌回 `WKHTTPCookieStore` → **重启不再掉登录**
+  - 过期 cookie 不导出、不恢复；「退出登录」时一并清空
+- **登录墙判据修正**（`GeminiSessionManager`）
+  - usage 页被软跳到 `/app` 即判会话失效（不再要求「无认证 cookie」）
+  - 判定顺序：**先查用量元素、后判登录墙** —— 已登录时不会被误判成过期
+  - 超时收尾需要「URL 在 /app **且** 页面有『登录』入口」双证据，
+    避免页面改版 / 跳转异常被当成会话过期（用户白重登一次）
+- **报错分流**：会话失效 → `sessionExpired`（Popup 显示「登录过期」），
+  不再混进「解析失败」
+- **一键重新登录**：Popup 的 Gemini 卡片在「未登录 / 登录过期」时直接给
+  「重新登录 Google」按钮，不用去设置面板翻
+- **渲染超时诊断日志**：超时后记录 URL / 标题 / 全部 `data-testid` / 正文前 400 字
+  （邮箱脱敏），下次复发一眼看清是改版、登录墙、还是压根没加载出来
+
+### 测试
+
+- 新增 `GeminiCookieVaultTests`（7 例：存取往返 / 域过滤 / 过期跳过 / 清空 / 损坏文件 / 权限）
+- 新增 `isLoginLanding` 判据用例（2 例）
+- 全量 247/247 通过
+
+---
+
 ## [1.10.0] - 2026-12-10
 
 **新增「用量报表」窗口** —— 各平台的用量趋势与占比可视化。

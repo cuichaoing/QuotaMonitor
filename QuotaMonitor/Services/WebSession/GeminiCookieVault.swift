@@ -82,8 +82,10 @@ public struct GeminiCookieVault: Sendable {
                        httpOnly: $0.isHTTPOnly)
             }
         guard !records.isEmpty else {
-            // 一个都没有 → 清掉旧文件，避免拿陈旧会话反复重试
-            try? FileManager.default.removeItem(at: fileURL)
+            // 一个都没有 → **不动旧文件**。
+            // 宁可留一份「会被过期过滤掉」的旧存档，也不要在这里把好存档删了
+            // （load() 本身会按过期时间过滤，陈旧存档无害）；
+            // 用户主动「退出登录」时由 clear() 明确清空。
             return
         }
 

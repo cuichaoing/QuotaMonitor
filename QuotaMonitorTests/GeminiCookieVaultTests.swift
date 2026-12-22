@@ -85,14 +85,16 @@ final class GeminiCookieVaultTests: XCTestCase {
         XCTAssertEqual(loaded.first?.name, "NEW")
     }
 
-    /// 一个有效 cookie 都没有 → 旧文件要清掉（避免拿陈旧会话反复重试）
-    func testSave_emptyRemovesStaleFile() {
+    /// 一个有效 cookie 都没有 → **不动旧文件**（宁可留存档，也不要误删好存档）
+    func testSave_emptyKeepsExistingFile() {
         let vault = GeminiCookieVault(fileURL: tmpURL)
         vault.save([makeCookie(name: "SID", value: "a")])
         XCTAssertTrue(FileManager.default.fileExists(atPath: tmpURL.path))
 
         vault.save([])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tmpURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmpURL.path),
+                      "空快照不应删除已有存档（load() 会按过期时间过滤）")
+        XCTAssertEqual(vault.load().count, 1)
     }
 
     /// clear()：用户点「退出登录」时清掉落盘会话

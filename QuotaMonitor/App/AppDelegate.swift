@@ -52,6 +52,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// URL scheme 入口：`quotamonitor://gemini/login` → 打开 Google 登录窗
+    ///
+    /// 【为什么加】会话过期时必须由用户手动完成 Google 登录（要账号 + 可能的两步验证），
+    /// 代码没法代劳。此前唯一的入口是「设置面板 → 登录」或 Popup 卡片里的按钮，
+    /// 都需要人去找；给个 URL 就能从终端 / 脚本 / 快捷指令一键拉起登录窗。
+    ///
+    /// - `quotamonitor://gemini/login` → 打开 Google Gemini 登录窗
+    /// - `quotamonitor://report` → 打开用量报表窗口
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard url.scheme == "quotamonitor" else { continue }
+            let host = (url.host ?? "").lowercased()
+            let path = url.path.lowercased()
+            switch (host, path) {
+            case ("gemini", "/login"), ("gemini", ""):
+                GeminiSessionManager.shared.openLoginWindow()
+            case ("report", _):
+                ReportWindowController.shared.show()
+            default:
+                NSLog("[quotamonitor] 未识别的 URL：\(url.absoluteString)")
+            }
+        }
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         appState.shutdown()
     }

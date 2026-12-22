@@ -95,6 +95,42 @@ final class GeminiSessionTests: XCTestCase {
         XCTAssertFalse(GeminiSessionManager.isLoginLanding(url: nil))
     }
 
+    // MARK: - 登录墙判定（页面证据 · BUG-2026-12-22-02）
+
+    /// 登出态 /app 页的实测标签（2026-12-22 DOM 探针）→ 判为登录墙
+    func testLooksLikeLoginWall_signedOutLabels() {
+        let labels = ["Gemini", "side_nav", "发起新对话", "Agent", "图片",
+                      "登录", "关于 Gemini", "企业版", "订阅", "设置",
+                      "登录", "下载应用", "登录", "对话", "任务"]
+        XCTAssertTrue(GeminiSessionManager.looksLikeLoginWall(labels: labels))
+    }
+
+    /// 登录后的账号菜单：没有「登录」独立入口 → 不是登录墙
+    func testLooksLikeLoginWall_signedInLabels() {
+        let labels = ["Gemini", "发起新对话", "Agent", "图片", "关于 Gemini",
+                      "企业版", "订阅", "设置", "下载应用", "对话", "任务",
+                      "主菜单", "user_account_circle 我的账号"]
+        XCTAssertFalse(GeminiSessionManager.looksLikeLoginWall(labels: labels))
+    }
+
+    /// 「登录其他账号」这种**非独立**的登录文案不算登录墙（否则登录后也会误判）
+    func testLooksLikeLoginWall_ignoresLongerLabels() {
+        XCTAssertFalse(GeminiSessionManager.looksLikeLoginWall(labels: ["登录其他账号"]))
+        XCTAssertFalse(GeminiSessionManager.looksLikeLoginWall(labels: ["使用其他账号登录"]))
+    }
+
+    /// 英文界面：独立的「Sign in」也算登录墙
+    func testLooksLikeLoginWall_englishLabels() {
+        XCTAssertTrue(GeminiSessionManager.looksLikeLoginWall(labels: ["Sign in"]))
+        XCTAssertTrue(GeminiSessionManager.looksLikeLoginWall(labels: ["Log in"]))
+        XCTAssertTrue(GeminiSessionManager.looksLikeLoginWall(labels: ["Sign in with Google"]))
+    }
+
+    /// 空标签 → 不是登录墙
+    func testLooksLikeLoginWall_emptyLabels() {
+        XCTAssertFalse(GeminiSessionManager.looksLikeLoginWall(labels: []))
+    }
+
     /// 状态栏字母：K=Kimi M=MiniMax G=Google Gemini Z=智谱 GLM
     func testProviderKind_lettersAndOrder() {
         let sorted = ProviderKind.allCases.sorted { $0.sortOrder < $1.sortOrder }

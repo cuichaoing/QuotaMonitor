@@ -23,6 +23,25 @@ QuotaMonitor 版本变更历史。
      → 白等满 45s 超时 → 报「响应解析失败 / Usage 页面渲染超时」
    - 实测 2026-12-22：连续 177 次失败，全是同一句误导性报错
 
+### 连带挖出的第二个 bug（登录窗 1.1 秒自关）
+
+第一次修复部署后，「重新登录」窗口**开了 1.1 秒就自己关掉**，用户根本没机会登录。
+根因同样是 cookie 判据，但比想象的更糟：
+
+> **Google 连未登录访客都会发 SID / SSID / HSID / APISID（匿名会话）**，
+> 实测这些 cookie 的有效期到 **2028-01-02**（不是过期 cookie，是**匿名** cookie）。
+> → 「有没有认证 cookie」在登出状态下**恒为 true**，
+> → 登录窗的 `didFinish` 判定「登录成功」→ 1.5 秒后自动关窗。
+
+DOM 探针实测（登出态 `gemini.google.com/app`）：
+
+```
+A | testid=- | aria=- | cls=x1ghz6dp x1717udv ... | text=登录
+A | testid=- | aria=登录 | cls=gb_bb gb_je gb_gb gb_3d | text=登录
+```
+
+侧边栏/页脚有**多个 innerText 恰好等于「登录」的 `<a>`**，登录成功后它们消失。
+
 ### 改动
 
 - **会话 cookie 落盘 / 恢复**（新增 `Services/WebSession/GeminiCookieVault.swift`）
@@ -41,12 +60,23 @@ QuotaMonitor 版本变更历史。
   「重新登录 Google」按钮，不用去设置面板翻
 - **渲染超时诊断日志**：超时后记录 URL / 标题 / 全部 `data-testid` / 正文前 400 字
   （邮箱脱敏），下次复发一眼看清是改版、登录墙、还是压根没加载出来
+- **登录判定全面改为「页面证据」**（BUG-2026-12-22-02）
+  - 登录窗 `didFinish`：页面上**没有**独立的「登录」入口才判登录成功；
+    有则保持窗口打开等用户操作（原来会 1.1 秒自关）
+  - 抓取轮询 / 超时收尾：登录墙判定加同一层页面证据，
+    避免「已登录但被 Google 甩到 /app」被误判成会话过期
+  - 判定拆成纯函数 `looksLikeLoginWall(labels:)`（采集归 JS、判定归 Swift）→ 可单测
+  - 只认「文本 / aria-label **恰好**等于登录」的独立元素；
+    宽松的「整页包含登录」会误判（登录后账号下拉里可能有「登录其他账号」）
+- **URL scheme 入口**（新增）：`quotamonitor://gemini/login` 打开登录窗、
+  `quotamonitor://report` 打开报表窗 —— 终端 / 脚本 / 快捷指令可直接拉起
 
 ### 测试
 
 - 新增 `GeminiCookieVaultTests`（7 例：存取往返 / 域过滤 / 过期跳过 / 清空 / 损坏文件 / 权限）
 - 新增 `isLoginLanding` 判据用例（2 例）
-- 全量 247/247 通过
+- 新增 `looksLikeLoginWall` 登录墙判定用例（5 例：登出标签 / 登录后标签 / 长文案不误判 / 英文界面 / 空标签）
+- 全量 253/253 通过
 
 ---
 

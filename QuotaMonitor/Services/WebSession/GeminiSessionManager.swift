@@ -209,13 +209,15 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
 
             // 未登录时 usage 页会被软跳到 /app 登录墙（不跳账号域），提前收手
             //
-            // 【关键 · BUG-2026-12-22-01】判据**不能**再加「没有认证 cookie」条件：
-            //   cookie 过期后**仍留在 cookie jar 里**（WebKit 不主动清理已过期的），
-            //   hasGoogleAuthCookies() 照样返回 true → 登录墙判断被跳过
-            //   → 白等满 45s 超时 → 报成「响应解析失败」（误导性报错，用户以为是页面改版）
-            //   实测：2026-12-22 Gemini 连挂 7 天、177 次全是同一句解析失败，真实原因是会话过期。
-            // usage 页在登录状态下**不会**落到 /app（元素先命中就 return 了），所以这里安全。
-            if Self.isLoginLanding(url: webView.url) {
+            // 【关键 · BUG-2026-12-22-01】判据**不能**用「没有认证 cookie」：
+            //   cookie 过期后仍留在 cookie jar 里（WebKit 不主动清理），
+            //   而且 Google 连未登录访客都发 SID/SSID/HSID → 这条判据恒为 false，
+            //   结果白等满 45s 超时 → 报成「响应解析失败」（误导性报错）。
+            //   实测：2026-12-22 Gemini 连挂 7 天、177 次全是同一句解析失败，真因是会话过期。
+            //
+            // 【BUG-2026-12-22-02】也不能只看「URL 在 /app」——加一层**页面证据**
+            //   （页面上有独立的「登录」入口才算登录墙），避免登录态被误判成过期。
+            if Self.isLoginLanding(url: webView.url), await hasLoginWallMarker(webView) {
                 if sessionState == .notLoggedIn {
                     throw QuotaError.sessionMissing(.gemini)
                 }
@@ -239,7 +241,7 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
         // 【BUG-2026-12-22-01】判会话问题时**先看 URL**（跳到 /app 就是登录墙），
         //   再看认证 cookie —— cookie 过期后仍留在 jar 里，不能作为「已登录」的证据。
         // 判会话问题要两条证据之一：
-        //   a) 页面停在 /app **且** 页面上有「登录」入口（真的登出墙）
+        //   a) 页面停在 /app **且** 页面上有独立的「登录」入口（真的登出墙）
         //   b) 完全没有 Google 认证 cookie（从没登过 / cookie 被清）
         // 单纯「URL 在 /app」不足以定罪 —— 已登录用户也可能被 Google 甩到 /app，
         // 那种情况属于页面改版/跳转异常，应报解析失败而不是让用户白重登一次。
@@ -305,25 +307,56 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
 
     /// 页面上是否出现「登录」入口（真正的登出墙标志）
     ///
-    /// 未登录时 gemini.google.com/app 的正文/按钮里有「登录」；
-    /// 已登录用户的 /app 页面没有（只有「对话 / 任务」等入口）。
-    /// 用来把「会话过期」和「页面改版」分开，避免让用户白重登一次。
+    /// 【判据来源】2026-12-22 DOM 探针实测登出态 `gemini.google.com/app`：
+    ///   侧边栏与页脚有**多个 `<a>` 的 innerText 恰好等于「登录」**，
+    ///   另有一个 `<a aria-label="登录">`；登录成功后这些入口消失（换成账号菜单）。
+    ///
+    /// 【为什么不能用 cookie 判】Google 连**未登录访客**都会发 SID/SSID/HSID/APISID
+    ///   （匿名会话，实测有效期到 2028 年）→ 「有没有认证 cookie」恒为 true，
+    ///   既不能证明已登录，也不能证明已掉登录。
+    ///   实测因此让登录窗在用户动手前 1.1 秒自己关掉（BUG-2026-12-22-02）。
+    ///
+    /// 【为什么不用整页正文包含「登录」】登录后的账号下拉里可能出现「登录其他账号」，
+    ///   宽松包含会误判；只认「文本/aria-label **恰好**等于登录」的独立元素。
     private func hasLoginWallMarker(_ webView: WKWebView) async -> Bool {
+        let labels = await loginWallLabels(webView)
+        return Self.looksLikeLoginWall(labels: labels)
+    }
+
+    /// 采集页面上所有可点元素的「文本 / aria-label」（供登录墙判定用）
+    private func loginWallLabels(_ webView: WKWebView) async -> [String] {
         let script = """
         (function(){
           try {
-            var text = (document.body && document.body.innerText || '');
-            if (text.indexOf('登录') !== -1) return true;
-            var btns = document.querySelectorAll('a,button');
-            for (var i = 0; i < btns.length; i++) {
-              var t = (btns[i].innerText || '').trim();
-              if (t === '登录' || t === 'Sign in' || t === 'Log in') return true;
+            var out = [];
+            var els = document.querySelectorAll('a,button,[role="button"]');
+            for (var i = 0; i < els.length; i++) {
+              var t = (els[i].innerText || '').trim().replace(/\\s+/g, ' ');
+              var aria = (els[i].getAttribute('aria-label') || '').trim();
+              if (t && t.length <= 40) out.push(t);
+              if (aria && aria.length <= 40) out.push(aria);
             }
-            return false;
-          } catch (e) { return false; }
+            return JSON.stringify(out);
+          } catch (e) { return '[]'; }
         })()
         """
-        return (try? await evaluateBool(webView, script: script)) ?? false
+        guard let json = try? await evaluateString(webView, script: script),
+              let data = json.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [String] else {
+            return []
+        }
+        return arr
+    }
+
+    /// 登录墙判定（纯函数，可单测）
+    ///
+    /// 只认「文本 / aria-label **恰好**等于登录」的独立元素：
+    ///  - 登出态 `gemini.google.com/app` 侧边栏/页脚有多个这样的 `<a>`（2026-12-22 DOM 探针实测）
+    ///  - 登录后它们消失（换成账号菜单）
+    ///  - 宽松的「整页包含登录」会误判（登录后的账号下拉里可能有「登录其他账号」）
+    nonisolated static func looksLikeLoginWall(labels: [String]) -> Bool {
+        let keys: Set<String> = ["登录", "Sign in", "Log in", "登录 Google", "Sign in with Google"]
+        return labels.contains { keys.contains($0) }
     }
 
     /// 渲染完成后从 DOM 提取并组装统一配额模型
@@ -548,21 +581,31 @@ extension GeminiSessionManager: WKNavigationDelegate, WKUIDelegate, NSWindowDele
         guard let host = url.host, host.hasSuffix("gemini.google.com") else { return }
         // 登录墙页面也在 gemini.google.com 域上，必须用认证 cookie 复核，不能只看域名
         guard !(url.path.contains("signin")) else { return }
-        // 多次 didFinish 只排一次自动关窗（否则同一窗口会被关两次 → NSWindow 过度释放崩溃）
-        guard !loginAutoCloseScheduled else { return }
-        loginAutoCloseScheduled = true
-
         Task { @MainActor [weak self] in
             guard let self else { return }
+            // 【BUG-2026-12-22-02】判定登录成功**必须先看页面**，不能只看 cookie：
+            //   Google 连未登录访客都发 SID/SSID/HSID（匿名会话，实测有效期到 2028 年），
+            //   所以「有认证 cookie」恒为 true → 登录窗会在用户动手之前 1.1 秒自己关掉，
+            //   用户根本没机会登录（2026-12-22 实测）。
+            //   唯一可靠信号：登录墙页面上有独立的「登录」入口，登录成功后它消失。
+            if await self.hasLoginWallMarker(webView) {
+                self.logger.info("login marker present — still signed out, keep window open")
+                return
+            }
             guard await self.hasGoogleAuthCookies() else {
-                // 还没拿到认证 cookie（登录墙页面本身也在该域）→ 放开标志，等下次导航再判
-                self.loginAutoCloseScheduled = false
+                // 页面不是登录墙、但也没有认证 cookie → 状态不明，等下次导航再判
                 self.logger.info("landed on gemini.google.com but no auth cookie — still signed out")
                 return
             }
+            // 多次 didFinish 只排一次自动关窗（否则同一窗口会被关两次 → NSWindow 过度释放崩溃）
+            // 【放在最后】判定完再置位，且在 MainActor 上「查+置」是原子的。
+            guard !self.loginAutoCloseScheduled else { return }
+            self.loginAutoCloseScheduled = true
             self.sessionState = .loggedIn
-            self.logger.info("auth cookie present — session established")
+            self.logger.info("login page shows signed-in UI — session established")
             await self.persistCookies()
+            // 登录完立刻抓一次，用户不用干等下一轮刷新（最多 60s）才看到数字
+            await AppState.shared.refresh()
 
             // 稍等片刻让用户看到登录成功，再自动关窗
             try? await Task.sleep(nanoseconds: 1_500_000_000)

@@ -67,6 +67,17 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
     /// 自动关窗去重标志：登录流程会连续触发多次 didFinish（/app → ogs widget → …），
     /// 每次都排一个 Task 关闭窗口会导致「同一窗口被关两次」→ NSWindow 过度释放崩溃
     private var loginAutoCloseScheduled = false
+    /// 登录窗的判定任务（**同一时刻只允许一个**）
+    ///
+    /// 【为什么必须有 · BUG-2026-12-22-03】登录流程会连续触发多次 didFinish
+    ///   （/app → accounts.google.com → 落回 gemini.google.com → SPA 内部再跳一次）。
+    ///   旧实现每次都 `Task { ... }` 且**先 await 再判**，于是：
+    ///     Task A 判定成功 → 关窗（`window.close()` → WebKit 释放页面内部对象）
+    ///     Task B 还挂在 `await evaluateJavaScript` 上 → 唤醒时访问已释放内存
+    ///     → EXC_BAD_ACCESS @ objc_retain（实测 2026-12-22 14:13:18 崩在主线程）
+    /// 现在：**新 didFinish 取消旧任务**，且每个 await 之后都复查
+    ///   「任务是否被取消 / 窗口是否还开着 / 这个 WebView 是不是当前登录窗的」。
+    private var loginCheckTask: Task<Void, Never>?
 
     /// Google 会话 cookie 落盘仓（重启后恢复登录用）
     private let cookieVault: GeminiCookieVault
@@ -104,6 +115,8 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
             // 旧实现关闭后把 loginWindow 置 nil，等于 release 一个 AppKit 可能已释放的
             // NSWindow → objc_release 野指针 → EXC_BAD_ACCESS 崩主线程（实测两次）。
             // 现在永不释放窗口，只重新加载目标页（cookie 仍在同一 WKWebsiteDataStore）。
+            loginCheckTask?.cancel()
+            loginCheckTask = nil
             loginWebView?.load(URLRequest(url: Self.usageURL))
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -323,6 +336,37 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
         return Self.looksLikeLoginWall(labels: labels)
     }
 
+    /// 采集登录页状态（用量元素 + 登录入口，一次 JS 拿全）
+    private func loginPageState(_ webView: WKWebView) async -> LoginPageState {
+        let script = """
+        (function(){
+          try {
+            var keys = ['登录','Sign in','Log in','登录 Google','Sign in with Google'];
+            var marker = false;
+            var els = document.querySelectorAll('a,button,[role="button"]');
+            for (var i = 0; i < els.length; i++) {
+              var t = (els[i].innerText || '').trim();
+              var aria = (els[i].getAttribute('aria-label') || '').trim();
+              for (var k = 0; k < keys.length; k++) {
+                if (t === keys[k] || aria === keys[k]) { marker = true; break; }
+              }
+              if (marker) break;
+            }
+            var usage = !!document.querySelector('[data-testid="current-usage"]');
+            return JSON.stringify({usage: usage, marker: marker});
+          } catch (e) { return '{\"usage\":false,\"marker\":false}'; }
+        })()
+        """
+        guard let json = try? await evaluateString(webView, script: script),
+              let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return LoginPageState(hasUsageElement: false, hasLoginMarker: false)
+        }
+        return LoginPageState(
+            hasUsageElement: obj["usage"] as? Bool ?? false,
+            hasLoginMarker: obj["marker"] as? Bool ?? false)
+    }
+
     /// 采集页面上所有可点元素的「文本 / aria-label」（供登录墙判定用）
     private func loginWallLabels(_ webView: WKWebView) async -> [String] {
         let script = """
@@ -346,6 +390,24 @@ public final class GeminiSessionManager: NSObject, ObservableObject {
             return []
         }
         return arr
+    }
+
+    /// 登录页的状态快照（纯数据，可单测）
+    ///
+    /// 两个信号合起来才敢下结论：
+    ///   - `hasUsageElement`：页面上有 `[data-testid="current-usage"]` → **一定登录态**
+    ///   - `hasLoginMarker`：页面上有独立的「登录」入口 → **登出墙**
+    /// 两个都没有 → 页面还在渲染 / 结构变了 → **不下结论**（继续等）
+    struct LoginPageState: Equatable {
+        let hasUsageElement: Bool
+        let hasLoginMarker: Bool
+
+        /// 能明确判定「已登录」
+        var isSignedIn: Bool { hasUsageElement && !hasLoginMarker }
+        /// 能明确判定「未登录」
+        var isSignedOut: Bool { hasLoginMarker && !hasUsageElement }
+        /// 是否已经能下结论（两者恰好一个成立）
+        var isConclusive: Bool { hasUsageElement != hasLoginMarker }
     }
 
     /// 登录墙判定（纯函数，可单测）
@@ -581,38 +643,67 @@ extension GeminiSessionManager: WKNavigationDelegate, WKUIDelegate, NSWindowDele
         guard let host = url.host, host.hasSuffix("gemini.google.com") else { return }
         // 登录墙页面也在 gemini.google.com 域上，必须用认证 cookie 复核，不能只看域名
         guard !(url.path.contains("signin")) else { return }
-        Task { @MainActor [weak self] in
+        // 【BUG-2026-12-22-03】新导航取消旧判定任务 —— 保证同一时刻只有一个 Task
+        //   在操作这个 WebView。旧实现每次 didFinish 都排一个独立 Task，任一 Task
+        //   关窗后其它 Task 仍挂在 evaluateJavaScript 上 → 唤醒时访问已释放内存
+        //   → EXC_BAD_ACCESS @ objc_retain（实测 2026-12-22 14:13:18 主线程崩溃）。
+        loginCheckTask?.cancel()
+        loginCheckTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            // 【BUG-2026-12-22-02】判定登录成功**必须先看页面**，不能只看 cookie：
-            //   Google 连未登录访客都发 SID/SSID/HSID（匿名会话，实测有效期到 2028 年），
-            //   所以「有认证 cookie」恒为 true → 登录窗会在用户动手之前 1.1 秒自己关掉，
-            //   用户根本没机会登录（2026-12-22 实测）。
-            //   唯一可靠信号：登录墙页面上有独立的「登录」入口，登录成功后它消失。
-            if await self.hasLoginWallMarker(webView) {
-                self.logger.info("login marker present — still signed out, keep window open")
-                return
-            }
-            guard await self.hasGoogleAuthCookies() else {
-                // 页面不是登录墙、但也没有认证 cookie → 状态不明，等下次导航再判
-                self.logger.info("landed on gemini.google.com but no auth cookie — still signed out")
-                return
-            }
-            // 多次 didFinish 只排一次自动关窗（否则同一窗口会被关两次 → NSWindow 过度释放崩溃）
-            // 【放在最后】判定完再置位，且在 MainActor 上「查+置」是原子的。
-            guard !self.loginAutoCloseScheduled else { return }
-            self.loginAutoCloseScheduled = true
-            self.sessionState = .loggedIn
-            self.logger.info("login page shows signed-in UI — session established")
-            await self.persistCookies()
-            // 登录完立刻抓一次，用户不用干等下一轮刷新（最多 60s）才看到数字
-            await AppState.shared.refresh()
 
-            // 稍等片刻让用户看到登录成功，再自动关窗
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let window = self.loginWindow, window.isVisible else { return }
-            // 先停加载：关窗时 WebKit 仍在导航会踩 AppKit 窗口释放时序
-            webView.stopLoading()
-            window.close()
+            /// 每个 await 之后都要复查：任务没被取消 / 窗口还开着 / 还是当前登录窗的 WebView
+            let stillAlive: () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return !Task.isCancelled
+                    && self.loginWindow?.isVisible == true
+                    && self.loginWebView === webView
+            }
+
+            // 等 SPA 渲染 —— 页面刚 didFinish 时 DOM 可能还是空的
+            for _ in 0..<6 {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard stillAlive() else { return }
+
+                let state = await self.loginPageState(webView)
+                guard stillAlive() else { return }
+
+                // 已登录：有用量块且没有「登录」入口
+                if state.isSignedIn {
+                    guard await self.hasGoogleAuthCookies() else {
+                        self.logger.info("signed-in UI but no auth cookie — wait for next navigation")
+                        return
+                    }
+                    guard stillAlive() else { return }
+                    // 多次 didFinish 只关一次窗
+                    guard !self.loginAutoCloseScheduled else { return }
+                    self.loginAutoCloseScheduled = true
+                    self.sessionState = .loggedIn
+                    self.logger.info("login page shows signed-in UI — session established")
+                    await self.persistCookies()
+                    guard stillAlive() else { return }
+                    // 登录完立刻抓一次，用户不用干等下一轮刷新（最多 60s）才看到数字
+                    await AppState.shared.refresh()
+
+                    // 稍等片刻让用户看到登录成功，再自动关窗
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard stillAlive() else { return }
+                    guard let window = self.loginWindow, window.isVisible else { return }
+                    // 先停加载：关窗时 WebKit 仍在导航会踩 AppKit 窗口释放时序
+                    webView.stopLoading()
+                    window.close()
+                    return
+                }
+
+                // 未登录：页面上有独立的「登录」入口 → 保持窗口打开等用户操作
+                if state.isSignedOut {
+                    self.logger.info("login marker present — still signed out, keep window open")
+                    return
+                }
+
+                // 两个信号都没有 → 页面还在渲染 / 结构变了 → 再等一轮
+                self.logger.info("login page state inconclusive — retrying")
+            }
+            self.logger.info("login page state never became conclusive — give up for this navigation")
         }
     }
 
@@ -635,6 +726,9 @@ extension GeminiSessionManager: WKNavigationDelegate, WKUIDelegate, NSWindowDele
     /// -[_NSWindowTransformAnimation dealloc] → objc_release 过度释放）。
     /// 延迟到下一个 runloop 之后再释放，动画已收尾。
     public func windowWillClose(_ notification: Notification) {
+        // 窗口没了 → 挂起的判定任务没必要继续（它醒来后也会因 stillAlive() 失败而退出）
+        loginCheckTask?.cancel()
+        loginCheckTask = nil
         // 【关键 · BUG-2026-11-11-01/02】这里**绝不释放窗口**：
         // 实测两次 EXC_BAD_ACCESS @ objc_release —— 崩在延迟闭包执行 `self.loginWindow = nil`
         // 时，release 的是 AppKit 可能已释放的 NSWindow（野指针）。

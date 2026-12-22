@@ -131,6 +131,38 @@ final class GeminiSessionTests: XCTestCase {
         XCTAssertFalse(GeminiSessionManager.looksLikeLoginWall(labels: []))
     }
 
+    // MARK: - 登录页状态判定（BUG-2026-12-22-03 配套）
+
+    /// 有用量块、无登录入口 → 已登录
+    func testLoginPageState_signedIn() {
+        let state = GeminiSessionManager.LoginPageState(hasUsageElement: true, hasLoginMarker: false)
+        XCTAssertTrue(state.isSignedIn)
+        XCTAssertFalse(state.isSignedOut)
+        XCTAssertTrue(state.isConclusive)
+    }
+
+    /// 有登录入口、无用量块 → 未登录（登录墙）
+    func testLoginPageState_signedOut() {
+        let state = GeminiSessionManager.LoginPageState(hasUsageElement: false, hasLoginMarker: true)
+        XCTAssertFalse(state.isSignedIn)
+        XCTAssertTrue(state.isSignedOut)
+        XCTAssertTrue(state.isConclusive)
+    }
+
+    /// 两个信号都没有 → 页面还在渲染 / 结构变了 → **不能下结论**
+    func testLoginPageState_inconclusive() {
+        let state = GeminiSessionManager.LoginPageState(hasUsageElement: false, hasLoginMarker: false)
+        XCTAssertFalse(state.isSignedIn)
+        XCTAssertFalse(state.isSignedOut)
+        XCTAssertFalse(state.isConclusive, "页面还没渲染出来时不能下结论，要继续等")
+    }
+
+    /// 两个信号都有 → 也别急着下结论（用量块可能是残留）
+    func testLoginPageState_bothPresent() {
+        let state = GeminiSessionManager.LoginPageState(hasUsageElement: true, hasLoginMarker: true)
+        XCTAssertFalse(state.isConclusive)
+    }
+
     /// 状态栏字母：K=Kimi M=MiniMax G=Google Gemini Z=智谱 GLM
     func testProviderKind_lettersAndOrder() {
         let sorted = ProviderKind.allCases.sorted { $0.sortOrder < $1.sortOrder }

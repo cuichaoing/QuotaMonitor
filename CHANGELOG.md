@@ -4,6 +4,44 @@ QuotaMonitor 版本变更历史。
 
 ---
 
+## [1.10.2] - 2026-12-22
+
+**修复登录流程中主线程崩溃（EXC_BAD_ACCESS）。**
+
+### 症状
+
+v1.10.1 发布后，用户完成 Google 登录约 2 秒后 App 崩溃（主线程 `EXC_BAD_ACCESS @ objc_retain`）。
+崩溃报告：`~/Library/Logs/DiagnosticReports/QuotaMonitor-2026-12-22-141318.ips`
+
+### 根因
+
+登录流程会连续触发多次 `didFinish`（`/app` → `accounts.google.com` → 落回 `gemini.google.com` → SPA 内部再跳一次）。
+旧实现**每次都排一个独立 Task**，且都是「先 await 再判」：
+
+```
+Task A  判定成功 → persistCookies → refresh → window.close()   ← WebKit 释放页面内部对象
+Task B  还挂在 await evaluateJavaScript 上 → 唤醒时访问已释放内存 → EXC_BAD_ACCESS
+```
+
+### 改动
+
+- **登录窗判定任务串行化**：新 `didFinish` **取消**上一个判定任务，同一时刻只有一个 Task 在操作该 WebView
+- **每个 await 之后复查存活**：任务未被取消 / 登录窗仍可见 / 这个 WebView 仍是当前登录窗的
+- **关窗前再查一次**：`window.close()` 前确认窗口还在、任务没被取消
+- `windowWillClose` 与 `openLoginWindow` 都会取消挂起的判定任务
+- 页面判定升级为**双信号**（`LoginPageState`）：
+  - 有 `[data-testid="current-usage"]` 用量块 → **一定登录态**
+  - 有独立的「登录」入口 → **登出墙**
+  - 两个都没有 → **不下结论**，继续等页面渲染（最多 6 轮）
+  - 以前只看「登录入口消失」一项，页面还没渲染完时会误判
+
+### 验证
+
+- 连续触发登录窗 6 次（制造多 didFinish 并发）→ 只产生一个判定任务，**无崩溃**
+- 全量 263/263 单元测试通过（新增 `LoginPageState` 判定 4 例）
+
+---
+
 ## [1.10.1] - 2026-12-22
 
 **修复 Gemini 网页版长期显示叹号「响应解析失败 / Usage 页面渲染超时」**。
